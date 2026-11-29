@@ -15,7 +15,7 @@
 
 ### 调用可视化
 
-会话顶部 **Wish 顾问** 标签（与对话、轨迹等并列），或右侧栏的同名入口，按 Wish、Flash、Kimi、Sol 筛选，查看每个调用的耗时、状态、建议、读取的知识卡及审查问题。窄窗口在更多会话视图菜单中查找。打开面板才读状态，不增加模型调用。
+会话顶部 **Wish 顾问** 标签（与对话、轨迹等并列），或右侧栏的同名入口，按 Wish、Flash、Kimi、Sol 筛选，查看每个调用的耗时、状态、建议、读取的知识卡及审查问题。窄窗口在更多会话视图菜单中查找。主对话也会显示后台 Advisor 折叠卡：执行中随当前轨迹展示，结束后归入原生 Think。展开 Request 可检查实际发送的 System Prompt、任务/Goal 上下文、Lens、知识卡原文与指纹；回复旁显示投递状态。详情按需加载，不增加模型调用。已投递（Queued for GLM）是历史投递记录，不是待执行队列；过期建议会在下一次常规 Flash 调用时重新评估。
 
 ### 没有领域卡片也能工作
 
@@ -30,7 +30,7 @@
     git clone https://github.com/CrepuscularIRIS/autopilot-dev.git
     cd autopilot-dev
     npm pack --ignore-scripts
-    dsh plugin --profile desktop add "$(pwd)/dsh-external-dsh-wish-specializer-0.9.1-autopilot.2.tgz"
+    dsh plugin --profile desktop add "$(pwd)/dsh-external-dsh-wish-specializer-0.9.1-autopilot.3.tgz"
 
 重启 DSH Desktop，选择原生 PTC Mode，启用许愿特化、顾问与只读工具。包名保留 @dsh-external/dsh-wish-specializer 以兼容已有 bundle；不可与原版同装在同一 profile。内建 Ponytail 与 Superpowers 核心方法，可按需要关闭重复插件，不会自动修改其它插件。
 

@@ -34,3 +34,11 @@ Use the existing local same-origin control API. Write requests require the exist
 - GET /po06/api/collaboration-runs?session=<id>: actual calls for the session.
 
 Registered roots and manifests are local, never bundled. Bound-only domains do not activate for other projects. Invalid/unavailable cards are omitted; the generic pathway remains functional. The advisor distinguishes source claims from actual verified results.
+
+## Advisor visibility and expired advice
+
+The native conversation's live process shows the background Advisor cards, with expandable request, response, actual duration, trigger, and delivery state. On closed turns the same cards follow the native Think disclosure. The current host does not provide an arbitrary background-event slot, so this is display-only mounting with a native tail fallback; it does not invent tool calls, alter the model context or block the Worker. The original explicit consultation card remains unchanged.
+
+Queued for GLM is a durable delivery-queue receipt, not a pending execution queue or proof of implementation. An expired `[do]` is not blindly replayed. Up to three expired originals within the same request and Goal revision may be reconsidered on the next ordinary advisory call; a materially updated action can be queued once with a new ID, and the original is preserved as expired. No extra inference is scheduled.
+
+New automatic advisor calls save a local, credential-redacted snapshot of the actual composed system prompt and payload, including selected Lens, cached domain dimensions and attached card excerpts. The collaboration feed carries only a recorded flag and Lens name; expand Request to read the snapshot on demand via `GET /po06/api/advisor-request?session=<id>&run=<uuid>`. Local snapshots are in `po06-advisor-requests.jsonl` with restricted permissions; they are not distributed. Oversized snapshots (>256 KiB) are omitted without affecting execution. Historical missing snapshots remain unknown. No extra model calls.

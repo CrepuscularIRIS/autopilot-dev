@@ -46,7 +46,7 @@ test('control API import, query, bind, decisions; rejects writes without existin
  const {join}=await import('node:path')
  const reg=createLensRegistry(),store=createProposalStore()
  const row=store.add({sessionId:'session1',goalId:'g',requestId:'r'},{action:'propose',topic:'new',text:'proposal'})
- const h=createControlHandler({home:mkdtempSync(join(tmpdir(),'wish-proposal-test-')),lensList:()=>reg.list(),lensSearch:q=>reg.search(q),lensImport:v=>reg.importLens(v),lensBind:v=>reg.bind(v),proposals:s=>store.list(s),proposalDecision:v=>store.status(v.sessionId,v.id,v.decision)})
+ const h=createControlHandler({home:mkdtempSync(join(tmpdir(),'wish-proposal-test-')),lensList:()=>reg.list(),lensSearch:q=>reg.search(q),lensImport:v=>reg.importLens(v),lensBind:v=>reg.bind(v),proposals:s=>store.list(s),proposalDecision:v=>store.status(v.sessionId,v.id,v.decision),backgroundRequest:(sid,run)=>sid==='session1'&&run==='12345678-1234-1234-1234-123456789abc'?{system:'fixture request'}:null})
  async function invoke(method,path,body,write=true){
    const req=new EventEmitter();Object.assign(req,{method,url:API_PREFIX+path,headers:{host:'127.0.0.1',...(write?{'x-po06':'1'}:{})},destroy(){}})
    let result,status
@@ -63,6 +63,9 @@ test('control API import, query, bind, decisions; rejects writes without existin
  assert.equal((await invoke('POST','/proposal-decision',{sessionId:'others',id:row.id,decision:'accepted'})).status,400)
  assert.equal((await invoke('POST','/proposal-decision',{sessionId:'session1',id:row.id,decision:'rejected'})).status,200)
  assert.equal((await invoke('GET','/proposals?session=session1')).result.items[0].status,'rejected')
+ assert.deepEqual((await invoke('GET','/advisor-request?session=session1&run=12345678-1234-1234-1234-123456789abc')).result.request,{system:'fixture request'})
+ assert.equal((await invoke('GET','/advisor-request?session=other&run=12345678-1234-1234-1234-123456789abc')).result.request,null)
+ assert.equal((await invoke('GET','/advisor-request?session=session1&run=bad')).status,400)
 })
 test('acceptance is an explicit decision, but only current request/Goal revision can receive automatic steering',async()=>{
  const {canQueueProposal}=await import('../lib/proposals.js')

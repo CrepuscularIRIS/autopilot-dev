@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createMetaSupervisor, parseMetaReply, inferMeta } from '../lib/meta-supervisor.js'
+import { createMetaSupervisor, parseMetaReply, inferMeta, createBackgroundRequestStore } from '../lib/meta-supervisor.js'
 
 function fixture(opts={}) {
   let seq=0,time=1000
@@ -339,4 +339,45 @@ test('portable sidecar route uses the configured provider/model and leaves missi
  assert.equal(f.calls[0].reasoningEffort,'low')
  assert.ok(f.calls[0].payload.domainLens)
  assert.equal(f.calls[0].payload.domainCards,undefined)
+})
+
+test('expired advice joins next regular Flash call once; only a fresh revision may be queued',async()=>{
+ const f=fixture({flashEvery:2})
+ f.user('work');f.response(()=>Promise.resolve('[do] (boundary) old test suggestion'))
+ f.todo();f.step();await f.flush()
+ const [old]=f.supervisor.take(f.session,{commit:false});f.supervisor.abandon(f.session,[old])
+ assert.equal(f.supervisor.store.list('s')[0].status,'expired')
+ f.response(()=>Promise.resolve('[do] (boundary) updated test for new boundary evidence'))
+ f.step();f.step();await f.flush()
+ assert.equal(f.calls.length,2)
+ assert.deepEqual(f.calls[1].payload.expiredSuggestions.map(x=>x.id),[old.id])
+ const [revised]=f.supervisor.take(f.session,{commit:false})
+ assert.equal(revised.revisitedFrom,old.id);assert.notEqual(revised.id,old.id)
+ assert.ok(f.supervisor.store.list('s').find(x=>x.id===old.id).recheckedAt)
+ f.supervisor.abandon(f.session,[revised]);f.response(()=>Promise.resolve('on_track'))
+ f.step();f.step();await f.flush();assert.equal(f.calls[2].payload.expiredSuggestions,undefined)
+})
+test('expired advice that is resolved is silently discarded, not re-issued or carried across requests',async()=>{
+ const f=fixture({flashEvery:2})
+ f.user('first');f.response(()=>Promise.resolve('[do] (fix) stale idea'));f.todo();f.step();await f.flush()
+ f.supervisor.abandon(f.session,f.supervisor.take(f.session,{commit:false}))
+ f.response(()=>Promise.resolve('on_track'));f.step();f.step();await f.flush()
+ assert.equal(f.calls[1].payload.expiredSuggestions.length,1)
+ assert.equal(f.supervisor.take(f.session).length,0)
+ f.step();f.step();await f.flush();assert.equal(f.calls[2].payload.expiredSuggestions,undefined)
+ f.user('separate request');f.todo();f.step();await f.flush();assert.equal(f.calls.at(-1).payload.expiredSuggestions,undefined)
+})
+
+
+test('background question records actual task and bounded activity metadata, not raw tool output or commands',async()=>{
+ const f=fixture();f.user('work');f.todo();f.emit('tool/ptc-dispatch',{name:'bash',arguments:{description:'Run checks',command:'private command'},content:[{type:'text',text:'private raw result'}]});f.step();await f.flush()
+ const start=f.logs.find(x=>x.status==='start');assert.deepEqual(start.question.todos,['build feature']);assert.ok(start.question.recent.some(x=>x.description==='Run checks'));assert.doesNotMatch(JSON.stringify(start.question),/private command|private raw result/)
+})
+
+
+test('recorded request is the actual launched system and payload, including the selected lens',async()=>{
+ const f=fixture();f.user('work');f.todo();f.step();await f.flush();const {request}=f.logs.find(x=>x.status==='start');assert.equal(request.system,f.calls[0].system);assert.deepEqual(request.payload,f.calls[0].payload);assert.equal(request.lensName,'generic');assert.equal(request.provider,'litellm');assert.equal(request.model,'deepseek-v4.1-flash')
+})
+test('background request store redacts display copy, preserves exact safe content and isolates sessions',()=>{
+ let text='';const store=createBackgroundRequestStore({read:()=>text,write:line=>text+=line});const request={system:'system prompt',lensName:'stock',payload:{domainLens:'lens text',domainCards:[{id:'D14',text:'card content'}],latestUser:'token=sk-test-secret123456789'}};assert.equal(store.add({sessionId:'s',runId:'r',request,time:1}),true);const read=store.get('s','r');assert.equal(read.system,request.system);assert.equal(read.payload.domainLens,'lens text');assert.deepEqual(read.payload.domainCards,request.payload.domainCards);assert.doesNotMatch(text,/sk-test-secret/);assert.match(request.payload.latestUser,/sk-test-secret/);assert.equal(store.get('another','r'),null);assert.equal(store.get('s','missing'),null)
 })

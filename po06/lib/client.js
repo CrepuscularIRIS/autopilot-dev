@@ -27,6 +27,8 @@ window.__ModuleLoader__.load({
 
     const React = require('react')
     const h = React.createElement
+    let createPortal=null
+    try{createPortal=require('react-dom').createPortal||null}catch{}
 
 // 行标签左边的小图标：极简字形，只做视觉锚点，不承载语义。
 // 放在模块作用域：选项浮层和设置页两处都要用（各闭包里各定义一份必然漏一处）。
@@ -201,7 +203,7 @@ function holdBridgeRead(sessionId) {
     // ⚠ 改 settings.js 的 TIER_PRESETS / TURNS_MIN / TURNS_MAX 必须同步改这里。
     // 构建标记（2026-10-19）：插件改动必须重启才生效，真机上"改了没反应"有一半是构建没换。
     // 这个常量显示在「优化选项」标题右侧，改客户端时**手动更新**（就是这一行的日期时间）。
-    const CLIENT_BUILD = 'ring-16-wish-view'
+    const CLIENT_BUILD = 'ring-26-wish-request-view'
     // 每个会话已经为哪个预设弹过提示（模块级：组件重挂载不会忘）
     // 一次 DSH 运行进程里**最多提示一次**（用户 2026-10-19 口径）。重启后才会再次提示。
     let PRESET_NOTICE_SHOWN = false
@@ -4483,6 +4485,7 @@ const useStatus = (sessionId) => usePoll(React.useCallback(
       const ovShown = useLast(shown)
 
       return h(React.Fragment, null,
+        sessionId?h(LiveAdvisorCard,{sessionId}):null,
         // 控件栏分两层：第一行放"设定类"，第二行放"范围类"。
         // 外层靠上对齐（**不要**用 alignSelf:'flex-end'，那会被输入区的发送按钮顶上去、底部留空）。
         h('div', { ...themeAttrs(), 'data-po06': 'bar', ref: rootRef,
@@ -4750,20 +4753,29 @@ const useStatus = (sessionId) => usePoll(React.useCallback(
         return [j.intent.text, ...[['制作建议',j.add],['辅助建议',j.scaffold],['待确认',j.ask]].filter(([,v])=>v?.length).map(([k,v])=>k+'：\n'+v.map((x,i)=>(i+1)+'. '+x).join('\n'))].filter(Boolean).join('\n\n')
       }catch{return r.summary}
     }
-    // Native right-sidebar tab; polling only while this body is mounted/visible.
+    // Join the existing proposal store with call history. A queue record is
+    // not proof that the model adopted or executed the suggestion.
+    function proposalDeliveryView(items = []) {
+      const byId = new Map(items.map(item => [item.id, item]))
+      const ordered = [...byId.values()].sort((a,b)=>(b.updatedAt||b.time||0)-(a.updatedAt||a.time||0))
+      return {byId, sent:ordered.filter(x=>x.status==='sent-to-worker'), expired:ordered.filter(x=>x.status==='expired'), pending:ordered.filter(x=>x.status==='pending'&&x.action==='do')}
+    }
+    function proposalDeliveryLabel(status) {
+      return ({'sent-to-worker':L('已排入 GLM 上下文','Queued for GLM'),expired:L('已过期 · 未注入','Expired · not delivered'),pending:L('待处理','Pending'),summarized:L('已汇总','Summarized'),accepted:L('用户已采纳','Accepted by user'),rejected:L('用户已否决','Rejected by user'),'review-lead':L('留给 Sol 终审','For Sol review')})[status]||L('注入状态未记录','Delivery not recorded')
+    }
+    // Native right-sidebar & conversation view; polling only while mounted.
     function CollaborationPanel({sessionId}) {
       useLocaleLive(); useThemeLive()
-      const [state,setState]=React.useState({runs:[],loading:true,error:null})
+      const [state,setState]=React.useState({runs:[],items:[],loading:true,error:null,deliveryError:null})
       const [filter,setFilter]=React.useState('all')
       React.useEffect(()=>{setFilter('all')},[sessionId])
       React.useEffect(()=>{
         let alive=true,timer=null
-        setState({runs:[],loading:true,error:null})
+        setState({runs:[],items:[],loading:true,error:null,deliveryError:null})
         const poll=async()=>{
-          try{
-            const data=await apiGet('/collaboration-runs?session='+encodeURIComponent(sessionId||''))
-            if(alive)setState({runs:data.runs||[],loading:false,error:null})
-          }catch(e){if(alive)setState(v=>({...v,loading:false,error:errorText(e)}))}
+          const query='?session='+encodeURIComponent(sessionId||'')
+          const [runs,proposals]=await Promise.allSettled([apiGet('/collaboration-runs'+query),apiGet('/proposals'+query)])
+          if(alive)setState(v=>({runs:runs.status==='fulfilled'?runs.value.runs||[]:v.runs,items:proposals.status==='fulfilled'?proposals.value.items||[]:v.items,loading:false,error:runs.status==='rejected'?errorText(runs.reason):null,deliveryError:proposals.status==='rejected'?errorText(proposals.reason):null}))
           if(alive)timer=window.setTimeout(poll,2500)
         }
         if(sessionId)poll()
@@ -4772,26 +4784,195 @@ const useStatus = (sessionId) => usePoll(React.useCallback(
       const label={wish:'Wish · Flash',proposal:'Proposal · Flash',goal:'Goal · Kimi',review:'Review · Sol',consult:L('主动咨询','Consultation'),investigation:L('独立调查','Investigation')}
       const status={running:L('运行中','Running'),complete:L('已返回','Returned'),on_track:L('正常推进','On track'),failed:L('失败','Failed'),'invalid-output':L('格式无效','Invalid output'),cancelled:L('已取消','Cancelled'),unknown:L('历史结果未记录','Historical result unknown'),interrupted:L('已中断','Interrupted'),timeout:L('超时','Timeout'),skipped:L('未调用模型','No model call')}
       const duration=ms=>Number.isFinite(ms)?(ms/1000).toFixed(1)+'s':'—'
+      const timestamp=ms=>Number.isFinite(ms)?new Date(ms).toLocaleString():'—'
       const modelGroup=r=>r.kind==='goal'||r.kind==='investigation'?'kimi':r.kind==='review'?'sol':r.kind==='wish'?'wish':'flash'
+      const delivery=proposalDeliveryView(state.items)
       const groups=[['all',L('全部','All')],['wish','Wish'],['flash','Flash'],['kimi','Kimi'],['sol','Sol']]
       const visible=filter==='all'?state.runs:state.runs.filter(r=>modelGroup(r)===filter)
+      const deliveryFilter=filter==='sent'||filter==='expired'
+      const deliveryItems=filter==='sent'?delivery.sent:delivery.expired
+      const tile=(id,name,count,color)=>h('button',{key:id,type:'button','aria-pressed':filter===id,onClick:()=>setFilter(filter===id?'all':id),style:{...S.small,flex:'1 1 100px',minWidth:0,textAlign:'left',padding:'9px 10px',...(filter===id?S.segOn:null)}},h('strong',{style:{display:'block',fontSize:20,color}},state.loading||state.deliveryError?'—':count),h('span',{style:{fontSize:11}},name))
+      const itemDetails=(x,i)=>{
+        const current=delivery.byId.get(x.id),effectiveStatus=current?.status||(x.action==='note'?'review-lead':null)
+        return h('div',{key:x.id||i,'data-delivery-status':effectiveStatus||'unknown',style:{fontSize:12,whiteSpace:'pre-wrap',marginTop:8}},h('strong',null,'['+x.action+'] '+(x.topic||'')),h('div',{style:{...S.muted,color:effectiveStatus==='sent-to-worker'?T('ok'):effectiveStatus==='expired'?T('warn'):undefined,margin:'3px 0'}},proposalDeliveryLabel(effectiveStatus)+(current?.updatedAt?' · '+timestamp(current.updatedAt):'')+(current?.recheckedAt?' · '+L('Flash 已重新评估','Reassessed by Flash'):'')+(current?.revisitedFrom?' · '+L('过期建议更新版','Updated expired suggestion'):'')),h('div',null,x.text||L('旧版日志只记录动作','Legacy log recorded action only')))
+      }
       return h('div',{...themeAttrs(),'data-po06':'collaboration-panel',style:{padding:12,overflowY:'auto',height:'100%',boxSizing:'border-box',color:'var(--po06-fg,inherit)'}},
         h('h3',{style:{margin:'0 0 5px',fontSize:15}},L('Wish 与顾问','Wish & advisors')),
-        h('p',{style:{...S.muted,margin:'0 0 12px'}},L('Wish 发送前处理；后台监督与主 Agent 并行。','Wish runs before send; background advisors run in parallel.')),
+        h('p',{style:{...S.muted,margin:'0 0 12px'}},L('Wish 发送前处理；后台监督与主 Agent 并行。切回「对话」可在运行过程和 Think 折叠内查看 Advisor。','Wish runs before send; background advisors run in parallel. Switch to Chat to see Advisor in the live process and Think disclosure.')),
+        h('div',{'data-po06':'glm-delivery-summary',style:{display:'flex',gap:6,flexWrap:'wrap',marginBottom:6}},tile('sent',L('已排入 GLM','Queued for GLM'),delivery.sent.length,T('ok')),tile('expired',L('过期未注入','Expired'),delivery.expired.length,T('warn'))),
+        h('p',{style:{...S.muted,margin:'0 0 12px',fontSize:11}},L('点击数字查看建议及时间。已排入不代表模型采纳或已实施。','Select a count to see suggestions and times. Queued does not prove model adoption or execution.')),
+        state.deliveryError?h('p',{style:{...S.muted,color:T('warn')}},L('投递状态读取失败：','Delivery status unavailable: ')+state.deliveryError):null,
         h('div',{'data-po06':'collaboration-filters',style:{display:'flex',gap:6,flexWrap:'wrap',marginBottom:10}},...groups.map(([id,name])=>h('button',{key:id,type:'button',style:{...S.small,...(filter===id?S.segOn:null)},'aria-pressed':filter===id,onClick:()=>setFilter(id)},name+' · '+(id==='all'?state.runs.length:state.runs.filter(r=>modelGroup(r)===id).length)))),
-
         state.loading?h('p',{style:S.muted},L('加载中…','Loading…')):null,
         state.error?h('p',{style:S.muted},state.error):null,
-        !state.loading&&!state.runs.length?h('p',{style:S.muted},L('此会话暂无顾问调用','No advisor calls for this session')):null,
-        ...visible.map(r=>h('details',{key:r.id,'data-po06':'collaboration-run',style:{borderBottom:'1px solid var(--po06-border,rgba(128,128,128,.25))',padding:'9px 0',overflowWrap:'anywhere'}},
+        deliveryFilter?h('section',{'data-po06':'glm-delivery-list'},h('h4',{style:{margin:'8px 0'}},filter==='sent'?L('GLM 干预记录','GLM intervention history'):L('过期建议','Expired suggestions')), ...deliveryItems.map(x=>h('details',{key:x.id,'data-po06':'glm-delivery-item',style:{borderBottom:'1px solid '+T('line2'),padding:'8px 0',overflowWrap:'anywhere'}},h('summary',{style:{cursor:'pointer',fontSize:12}},h('strong',null,'['+x.action+'] '+x.topic),h('div',{style:S.muted},timestamp(x.updatedAt)+' · '+x.role)),itemDetails(x,0))),!deliveryItems.length&&!state.loading?h('p',{style:S.muted},L('暂无记录','No records')):null):null,
+        !deliveryFilter&&!state.loading&&!state.runs.length?h('p',{style:S.muted},L('此会话暂无顾问调用','No advisor calls for this session')):null,
+        ...(!deliveryFilter?visible:[]).map(r=>{
+          const sent=(r.items||[]).filter(x=>delivery.byId.get(x.id)?.status==='sent-to-worker').length
+          return h('details',{key:r.id,'data-po06':'collaboration-run',style:{borderBottom:'1px solid var(--po06-border,rgba(128,128,128,.25))',padding:'9px 0',overflowWrap:'anywhere'}},
           h('summary',{style:{cursor:'pointer',fontSize:13}},
-            h('strong',null,label[r.kind]||r.kind),' · ',status[r.status]||r.status,' · ',duration(r.ms)),
-          h('div',{style:{...S.muted,marginTop:7}},[r.model,r.reason,r.outcome].filter(Boolean).join(' · ')),
+            h('strong',null,label[r.kind]||r.kind),' · ',status[r.status]||r.status,' · ',duration(r.ms),sent?h('span',{style:{color:T('ok'),marginLeft:8}},L('已排入 GLM ','Queued to GLM ')+sent):null),
+          h('div',{style:{...S.muted,marginTop:7}},[timestamp(r.startedAt),r.model,r.reason,r.outcome].filter(Boolean).join(' · ')),
           r.cards?.length?h('p',{style:S.muted},L('知识卡片：','Cards: ')+r.cards.map(c=>c.id).join(', ')):null,
           r.tools!=null?h('p',{style:S.muted},L('工具调用：','Tool calls: ')+r.tools+(r.toolNames?.length?' · '+r.toolNames.join(', '):'')):null,
           r.error?h('p',{style:S.muted},r.error):null,
+          ['proposal','goal'].includes(r.kind)?h(BackgroundRequestDetails,{sessionId,run:r}):null,
           r.summary?h('div',{style:{whiteSpace:'pre-wrap',fontSize:12,lineHeight:1.5,marginTop:8}},collaborationSummary(r)):null,
-          ...(r.items||[]).map((x,i)=>h('div',{key:x.id||i,style:{fontSize:12,whiteSpace:'pre-wrap',marginTop:8}},h('strong',null,'['+x.action+'] '+(x.topic||'')),h('div',null,x.text||L('旧版日志只记录动作','Legacy log recorded action only')))))) )
+          ...(r.items||[]).map(itemDetails))
+        }))
+    }
+
+    // One lightweight read poll per visible session, shared by all native turn-tail cards.
+    const inlineAdvisorFeeds=new Map()
+    function subscribeInlineAdvisors(sessionId,listener) {
+      let feed=inlineAdvisorFeeds.get(sessionId)
+      if(!feed){
+        feed={listeners:new Set(),runs:[],timer:null,closed:false}
+        inlineAdvisorFeeds.set(sessionId,feed)
+        const refresh=async()=>{
+          try{const result=await apiGet('/collaboration-runs?session='+encodeURIComponent(sessionId));if(!feed.closed){feed.runs=result.runs||[];for(const fn of feed.listeners)fn(feed.runs)}}catch{}
+          if(!feed.closed)feed.timer=window.setTimeout(refresh,5000)
+        }
+        void refresh()
+      }
+      feed.listeners.add(listener);listener(feed.runs)
+      return()=>{feed.listeners.delete(listener);if(!feed.listeners.size){feed.closed=true;if(feed.timer)window.clearTimeout(feed.timer);inlineAdvisorFeeds.delete(sessionId)}}
+    }
+    // A UI-only portal into the native Think disclosure. Never alter host events,
+    // tool counts, or reasoning text. Fall back to the native tail on hosts
+    // without the process header or React portal support.
+    function useThinkAdvisorMount(anchor,turnNumber,closed,hasRows) {
+      const [target,setTarget]=React.useState(null)
+      React.useEffect(()=>{
+        setTarget(null)
+        if(!createPortal||!anchor||!closed||!hasRows||!Number.isSafeInteger(turnNumber))return undefined
+        const flow=anchor.closest('[data-slot="conversation.chat.flow"]')
+        if(!flow)return undefined
+        const header=flow.querySelector('button[data-turn-process="'+turnNumber+'"]')
+        if(!header?.parentElement||header.getAttribute('aria-expanded')===null)return undefined
+        const root=document.createElement('div')
+        root.setAttribute('data-po06-think-mount',String(turnNumber))
+        root.style.cssText='width:100%;min-width:0;box-sizing:border-box;padding-left:12px'
+        const sync=()=>{root.hidden=header.getAttribute('aria-expanded')!=='true'}
+        sync();header.after(root);setTarget(root)
+        let observer=null
+        if(typeof MutationObserver==='function'){observer=new MutationObserver(sync);observer.observe(header,{attributes:true,attributeFilter:['aria-expanded']})}
+        return()=>{observer?.disconnect();root.remove()}
+      },[anchor,turnNumber,closed,hasRows])
+      return target
+    }
+    // Full request is loaded only on explicit expansion, never in the 5s feed.
+    function RequestSnapshotView({request}) {
+      const p=request.payload||{}
+      const body={whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontFamily:'inherit',lineHeight:1.7,color:T('fg2'),margin:'5px 0'}
+      const heading={cursor:'pointer',color:T('acc'),fontWeight:600,padding:'5px 0'}
+      const block=(label,text,key,open=false)=>h('details',{key,open:open||undefined,style:{borderTop:'1px solid '+T('line2'),padding:'3px 0'}},h('summary',{style:heading},label),h('div',{style:body},text))
+      const fieldLabels={reason:L('触发原因','Trigger'),originalUser:L('用户原始需求','Original request'),latestUser:L('当前用户需求','Latest request'),originalGoal:L('原始 Goal','Original Goal'),currentGoal:L('当前 Goal','Current Goal'),todos:L('待办','Todos'),recent:L('近期执行轨迹','Recent activity'),recentCompleted:L('已完成待办','Completed todos'),previous:L('上次顾问建议','Previous suggestions'),previousTitles:L('历史主题（去重）','Previous topics'),rejectedTopics:L('用户否决主题','Rejected topics'),expiredSuggestions:L('待重新评估的过期建议','Expired suggestions')}
+      const fields=Object.entries(p).filter(([k])=>!['domainLens','domainCards','cachedDomainDimensions'].includes(k))
+      return h('div',{'data-po06':'advisor-request-snapshot',style:{fontFamily:'inherit',fontSize:'var(--dsh-content-font-size-secondary,13px)',margin:'6px 0'}},
+        h('div',{style:S.muted},[request.provider,request.model,request.reasoningEffort].filter(Boolean).join(' · ')+' · '+L('实际请求快照，敏感值已脱敏','Recorded request snapshot, sensitive values redacted')),
+        block(L('系统 Prompt（本次实际发送）','System Prompt (actual request)'),request.system||'—','system'),
+        h('details',{open:true,style:{borderTop:'1px solid '+T('line2'),padding:'3px 0'}},h('summary',{style:heading},L('任务输入与当前上下文','Task input and current context')),...fields.map(([k,v])=>h('div',{key:k,style:{margin:'7px 0'}},h('strong',{style:{color:T('fg3')}},fieldLabels[k]||k),h('div',{style:body},typeof v==='string'?v||'—':JSON.stringify(v,null,2))))),
+        p.domainLens?block('Lens · '+(request.lensName||L('未记录名称','Name not recorded')),p.domainLens,'lens'):h('div',{style:S.muted},L('本次未附带领域 Lens','No domain lens attached')),
+        p.cachedDomainDimensions?block(L('当前会话积累的领域维度','Cached domain dimensions'),p.cachedDomainDimensions,'cached'):null,
+        Array.isArray(p.domainCards)&&p.domainCards.length?h('details',{style:{borderTop:'1px solid '+T('line2'),padding:'3px 0'}},h('summary',{style:heading},L('实际发送的知识卡片','Attached knowledge cards')+' · '+p.domainCards.length),...p.domainCards.map((c,i)=>h('details',{key:c.id||i,style:{margin:'6px 0'}},h('summary',{style:heading},c.id+' · '+(c.path||'')),h('div',{style:S.muted},(c.complete===false?L('节选','Excerpt'):L('全文','Full text'))+(c.sha256?' · SHA-256 '+c.sha256:'')),h('div',{style:body},c.text||'')))):null)
+    }
+    function BackgroundRequestDetails({sessionId,run:r}) {
+      const [open,setOpen]=React.useState(false)
+      const [state,setState]=React.useState({request:null,loading:false,error:null})
+      React.useEffect(()=>{setState({request:null,loading:false,error:null})},[sessionId,r.id])
+      React.useEffect(()=>{
+        if(!open||!sessionId||!r.requestRecorded)return undefined
+        let alive=true;setState({request:null,loading:true,error:null})
+        apiGet('/advisor-request?session='+encodeURIComponent(sessionId)+'&run='+encodeURIComponent(r.id)).then(data=>{if(alive)setState({request:data.request||null,loading:false,error:null})},e=>{if(alive)setState({request:null,loading:false,error:errorText(e)})})
+        return()=>{alive=false}
+      },[open,sessionId,r.id,r.requestRecorded])
+      if(!r.requestRecorded)return h('div',{style:S.muted},L('历史调用未保存完整 Request','Full request was not recorded for this call'))
+      return h('details',{'data-po06':'advisor-request',onToggle:e=>setOpen(e.currentTarget.open),style:{marginTop:8,padding:'6px 9px',border:'1px solid '+T('line2'),borderRadius:6}},
+        h('summary',{style:{cursor:'pointer',color:T('acc'),fontWeight:600}},'Request · '+L('实际输入 / System Prompt','Actual input / System Prompt')+(r.lensName?' · Lens: '+r.lensName:'')),
+        state.loading?h('div',{style:S.muted},L('读取实际请求…','Loading recorded request…')):null,
+        state.error?h('div',{style:{...S.muted,color:T('warn')}},state.error):null,
+        open&&state.request?h(RequestSnapshotView,{request:state.request}):null,
+        open&&!state.loading&&!state.request&&!state.error?h('div',{style:S.muted},L('请求快照不可用','Request snapshot unavailable')):null)
+    }
+    function BackgroundAdvisorRun({run:r,sessionId}) {
+      const statuses={running:L('运行中','Running'),complete:L('已返回','Returned'),on_track:L('正常推进','On track'),failed:L('失败','Failed'),cancelled:L('已取消','Cancelled'),timeout:L('超时','Timeout'),'invalid-output':L('无效输出','Invalid output'),unknown:L('结果未记录','Unknown')}
+      const labels={'todo-transition':L('待办开始或完成','Todo transition'),progress:L('进度巡检','Progress check'),'tool-failure':L('连续工具失败','Repeated tool failure'),'advisor-protocol':L('连续协议失败','Repeated protocol failure'),'goal-revision':L('目标调整','Goal revision'),'long-horizon-checkpoint':L('长程目标巡检','Long-horizon checkpoint'),'long-horizon-reassessment':L('长程目标复核','Long-horizon reassessment')}
+      const question=r.question
+      // Same semantic accent and inherited type as the original Advisor view.
+      const sectionHead=(icon,text)=>h('div',{style:{display:'flex',alignItems:'center',gap:6,marginBottom:6,color:T('acc'),fontWeight:600,fontSize:'var(--dsh-content-font-size-secondary,13px)',letterSpacing:'.02em'}},advisorIcon(icon,'',{color:T('acc'),width:13,height:13}),h('span',null,text))
+      const bodyStyle={whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontFamily:'inherit',fontSize:'var(--dsh-content-font-size-secondary,13px)',lineHeight:1.75,color:T('fg2')}
+      const progress=question?.recent?.map(x=>[x.tool,x.description,x.failure,x.reported].filter(Boolean).join(' · ')).filter(Boolean)||[]
+      return h('details',{'data-po06':'inline-advisor-run',style:{borderTop:'1px solid '+T('line2'),padding:'6px 0',overflowWrap:'anywhere'}},
+        h('summary',{style:{cursor:'pointer',fontFamily:'inherit',lineHeight:1.7}},h('span',{style:{display:'inline-flex',alignItems:'center',gap:5,color:T('acc'),fontWeight:600}},po06Icon('advisor'),'Advisor · '+(r.kind==='goal'?'Kimi':'Flash')),h('span',{style:{color:T('fg3'),fontWeight:400,fontVariantNumeric:'tabular-nums'}},' · '+(statuses[r.status]||r.status)+' · '+(Number.isFinite(r.ms)?(r.ms/1000).toFixed(1)+'s':'—')+(Number.isSafeInteger(r.step)?' · '+L('步骤','Step')+' '+r.step:''))),
+        h('div',{style:{...S.muted,marginTop:6}},[r.model,labels[r.reason]||r.reason].filter(Boolean).join(' · ')),
+        h('div',{style:{marginTop:12}},sectionHead('IconSearchOutlineRegular',L('顾问询问 · 实际上下文摘录','Advisor request · recorded context')),question?h('div',{style:bodyStyle},[...(question.todos||[]),...progress,...(question.recheck||[]).map(x=>L('重评过期建议：','Reassess expired: ')+x)].filter(Boolean).join('\n')||L('根据当前进度校准','Calibrate current progress')):h('div',{style:S.muted},L('历史记录仅保留触发原因','Historical record retains only trigger reason'))),
+        h(BackgroundRequestDetails,{sessionId,run:r}),
+        h('div',{style:{marginTop:12}},sectionHead('IconChatOutlineRegular',L('顾问回复','Advisor response')),
+          r.error?h('div',{style:S.muted},r.error):null,
+          ...((r.items||[]).map((x,i)=>h('div',{key:x.id||i,style:{...bodyStyle,marginTop:6}},h('strong',null,'['+x.action+'] '+(x.topic||'')),h('div',{style:{...S.muted,color:x.deliveryStatus==='sent-to-worker'?T('ok'):x.deliveryStatus==='expired'?T('warn'):undefined}},proposalDeliveryLabel(x.deliveryStatus)+(x.recheckedAt?' · '+L('已重新评估','Reassessed'):'')+(x.revisitedFrom?' · '+L('过期建议更新版','Updated expired suggestion'):'')),h('div',null,x.text||'')))),
+          !(r.items||[]).length?h('div',{style:S.muted},r.status==='on_track'?L('没有新增建议，主任务继续','No new advice; continue'):r.status==='running'?L('顾问正在独立分析…','Advisor analyzing…'):L('没有记录到新的建议','No new suggestion recorded')):null))
+    }
+    function AdvisorCallGroup({rows,turnNumber,live=false,sessionId}) {
+      const active=rows.filter(r=>r.status==='running').length
+      return h('details',{...themeAttrs(),'data-po06':'inline-advisor-card','data-po06-turn':String(turnNumber),'data-po06-live':live?'1':'0',style:{color:T('fg2'),fontFamily:'inherit',fontSize:'var(--dsh-content-font-size-secondary,13px)',lineHeight:1.65,margin:'6px 0',padding:'8px 12px',border:'1px solid '+T('line2'),borderRadius:8,background:T('surface')}},
+        h('summary',{style:{cursor:'pointer',fontFamily:'inherit'}},h('span',{style:{display:'inline-flex',alignItems:'center',gap:5,color:T('acc'),fontWeight:600}},po06Icon('advisor'),L('Advisor · 后台专业补全','Advisor · background suggestions')),h('span',{style:{color:T('fg3'),fontWeight:400,fontVariantNumeric:'tabular-nums'}},' · '+rows.length+' '+L('次调用','calls')+(active?' · '+active+' '+L('运行中','running'):''))),
+        h('div',{style:{...S.muted,marginTop:5}},L('与主 Agent 并行；以下为实际后台调用记录。','Parallel to the main agent; actual background invocation records.')),
+        ...rows.map(r=>h(BackgroundAdvisorRun,{key:r.id,run:r,sessionId})))
+    }
+    function InlineAdvisorCard({sessionId,turn}) {
+      const turnNumber=typeof turn==='object'?turn?.turn:turn
+      const start=turn?.start?.time,end=turn?.end?.time
+      useLocaleLive();useThemeLive()
+      const [runs,setRuns]=React.useState([])
+      const [anchor,setAnchor]=React.useState(null)
+      React.useEffect(()=>{setRuns([]);if(sessionId&&Number.isSafeInteger(turnNumber))return subscribeInlineAdvisors(sessionId,setRuns)},[sessionId,turnNumber])
+      const rows=runs.filter(r=>['proposal','goal'].includes(r.kind)&&(Number.isSafeInteger(r.turn)?r.turn===turnNumber:Number.isFinite(start)&&Number.isFinite(end)&&Number.isFinite(r.startedAt)&&r.startedAt>=start&&r.startedAt<end)).slice().reverse()
+      const target=useThinkAdvisorMount(anchor,turnNumber,turn?.status==='closed',rows.length>0)
+      if(!rows.length)return null
+      const card=h(AdvisorCallGroup,{rows,turnNumber,sessionId})
+      return h(React.Fragment,null,h('span',{ref:setAnchor,hidden:true,'aria-hidden':true}),target&&createPortal?createPortal(card,target):card)
+    }
+    // A running turn has no native closed-turn disclosure yet. Use the always
+    // mounted session composer as the owner, and place a display-only card next
+    // to the actual active turn rows. When the host produces its turn header,
+    // the existing turn-tail card takes over. Never synthesize tool events.
+    function liveAdvisorAnchor(flow,turn){
+      if(!flow||!Number.isSafeInteger(turn))return null
+      const rows=Array.from(flow.children).filter(x=>x.hasAttribute('data-chat-turn'))
+      const latest=rows.at(-1)
+      if(!latest||Number(latest.getAttribute('data-chat-turn'))!==turn)return null
+      if(flow.querySelector('button[data-turn-process="'+turn+'"]')||flow.querySelector('[data-po06="inline-advisor-card"][data-po06-turn="'+turn+'"][data-po06-live="0"]'))return null
+      return latest
+    }
+    function LiveAdvisorCard({sessionId}) {
+      useLocaleLive();useThemeLive()
+      const [snapshot,setSnapshot]=React.useState({sessionId:null,runs:[]})
+      const [target,setTarget]=React.useState(null)
+      React.useEffect(()=>{setSnapshot({sessionId,runs:[]});return sessionId?subscribeInlineAdvisors(sessionId,runs=>setSnapshot({sessionId,runs})):undefined},[sessionId])
+      const rows=(snapshot.sessionId===sessionId?snapshot.runs:[]).filter(r=>['proposal','goal'].includes(r.kind)&&Number.isSafeInteger(r.turn))
+      const turnNumber=rows.length?Math.max(...rows.map(r=>r.turn)):null
+      React.useEffect(()=>{
+        setTarget(null)
+        if(!createPortal||!Number.isSafeInteger(turnNumber)||typeof document==='undefined'||typeof MutationObserver!=='function')return undefined
+        const root=document.createElement('div');root.setAttribute('data-po06-live-think-mount',String(turnNumber));root.style.cssText='width:100%;min-width:0;box-sizing:border-box;padding-left:12px'
+        let frame=null,attached=false,disposed=false,reported=false
+        const sync=()=>{
+          frame=null;if(disposed)return
+          const allFlows=Array.from(document.querySelectorAll('[data-slot="conversation.chat.flow"]'))
+          const flows=allFlows.filter(x=>Array.from(x.children).some(c=>c.hasAttribute('data-chat-turn')&&c.getClientRects().length>0))
+          const before=flows.length===1?liveAdvisorAnchor(flows[0],turnNumber):null
+
+          if(before){if(before.nextElementSibling!==root)before.after(root);if(!attached){attached=true;setTarget(root);if(!reported){reported=true;apiPost('/client-log',{event:'live-advisor-mounted',sid:sessionId,detail:'turn '+turnNumber}).catch(()=>{})}}}
+          else if(attached){attached=false;root.remove();setTarget(null)}
+        }
+        const schedule=()=>{if(frame===null)frame=window.requestAnimationFrame(sync)}
+        const observer=new MutationObserver(schedule);observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-chat-turn','data-po06-live']})
+        sync()
+        return()=>{disposed=true;observer.disconnect();if(frame!==null)window.cancelAnimationFrame(frame);root.remove()}
+      },[sessionId,turnNumber])
+      if(!target)return null
+      return createPortal(h(AdvisorCallGroup,{rows:rows.filter(r=>r.turn===turnNumber).slice().reverse(),turnNumber,live:true,sessionId}),target)
     }
 
     // ── ② 设置页里的一页（同一套控件）─────────────────────────────────
@@ -5765,6 +5946,8 @@ const useStatus = (sessionId) => usePoll(React.useCallback(
       mount('settings.plugins.tab', NS, 40, SettingsTab)
       // ⑤ 「本次注入」卡片：挂宿主的 **commandview** 子槽（按命令名分发，/vmake 同款机制）。
       //    行锚是宿主已知的 command/run + command/done 事件（插件写安全），正文来自插件内存。
+      // Native chat turn-tail: fold background calls into the conversation without inventing tool events.
+      try{const register=()=>ctx.slots.register({name:'conversation.chat.turnTail',id:NS+'-inline-advisor',order:12,inject:sessionId=>({sessionId})},InlineAdvisorCard);const off=typeof ctx.slots.inject==='function'?ctx.slots.inject('conversation.chat.turnTail',register):register();own(()=>off?.())}catch(e){console.warn('[po06] inline advisor unavailable',e)}
       mountKeyed('conversation.chat.commandview', INJECTION_COMMAND, InjectionCommandCard)
       // 独立 list 项：不覆盖宿主文件卡片，也不接管 assistant 文本或停止边界。
       // 2026-10-18 用户指定：回复尾部不再挂复核旁注卡。
@@ -5950,7 +6133,7 @@ const react = require("react")
         themeTokens: THEME_TOKENS,
         tokenVars: TOKEN_VARS,
         themeIsDark,
-        themeTokensCss,
+        themeTokensCss, proposalDeliveryView, liveAdvisorAnchor, AdvisorCallGroup, BackgroundAdvisorRun, RequestSnapshotView, BackgroundRequestDetails,
       }
 
       const dispose = () => {

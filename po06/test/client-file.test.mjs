@@ -97,9 +97,9 @@ t('功能：更新实例抢走 token 后，旧实例的**重挂**不再注册（
   const first = loadClientModule(win)       // 第一个实例（模拟 HMR 前的旧实例）
   // P10：挂载点从 `conversation.input.dock` **搬到** `conversation.input.left`（原来是"新增一个"，
   // 现在是"换过去"，所以总数仍是 3：input.left + shell.overlay + settings.plugins.tab）
-  eq(first.calls.filter((c) => c.def).length, 8, '第一个实例先注册了 8 个')
+  eq(first.calls.filter((c) => c.def).length, 9, '第一个实例先注册了 9 个')
   const second = loadClientModule(win)      // 第二个实例抢注 token
-  eq(second.calls.filter((c) => c.def).length, 8, '第二个实例也注册 8 个（最新获胜）')
+  eq(second.calls.filter((c) => c.def).length, 9, '第二个实例也注册 9 个（最新获胜）')
   // 旧实例的"自愈重挂"再跑一次：因为 token 已被第二个实例抢走，**不得**再注册
   const remount = first.mod.__debug && first.mod.__debug.remount
   eq(typeof remount, 'function', '要有可驱动的重挂钩子（__debug.remount）')
@@ -463,7 +463,7 @@ t('崩溃回归②：没有 locale 服务时（访问即抛）apply 仍要成功
   const calls = []
   const ctx = cordisLikeCtx({}, calls)          // 只提供 slots；其它服务读取即抛（真机就是这样）
   const { mod } = loadClientModule(undefined, undefined, undefined, ctx)
-  eq(calls.filter((c) => c.def).length, 8, '座位仍要注册上（包括 Wish 会话视图）')
+  eq(calls.filter((c) => c.def).length, 9, '座位仍要注册上（包括 Wish 会话视图）')
   eq(mod.__debug.locale(), 'zh', '拿不到语言服务 ⇒ 中文兜底（不是崩、也不是空白）')
 })
 
@@ -476,18 +476,18 @@ t('崩溃回归③：有 locale 服务时按它定语言，并订阅切换', () 
   }
   const ctx = cordisLikeCtx({ locale: face }, calls)
   const { mod } = loadClientModule(undefined, undefined, undefined, ctx)
-  eq(calls.filter((c) => c.def).length, 8, '座位仍要注册上（包括 Wish 会话视图）')
+  eq(calls.filter((c) => c.def).length, 9, '座位仍要注册上（包括 Wish 会话视图）')
   eq(mod.__debug.locale(), 'en', 'DSH 语言为 en ⇒ 界面语言 en')
 })
 
-t('功能：apply 真的注册了八个座位（4 个 list 插槽 + 4 个 keyed 视图），且释放函数真的能摘掉它们', () => {
+t('功能：apply 真的注册了九个座位（5 个 list 插槽 + 4 个 keyed 视图），且释放函数真的能摘掉它们', () => {
   const { calls, dispose, fakeWindow } = loadClientModule()
   const registered = calls.filter((c) => c.def).map((c) => c.def.name)
   // P10：控件从 `conversation.input.dock` 搬到 `conversation.input.left`（挂载点换了，数量不变）
   // 2026-09-24：**多了一个 keyed 座位** `tool.call.toolview`（key=`posix`）——
   // 用户要求"要能一眼看出用的是虚拟工具"，而宿主把 terminal 卡统一渲染成"运行命令"。
-  eq(registered, ['conversation.view', 'conversation.input.left', 'shell.overlay', 'settings.plugins.tab', 'conversation.chat.commandview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview'],
-    '八个座位都必须被真的注册')
+  eq(registered, ['conversation.view', 'conversation.input.left', 'shell.overlay', 'settings.plugins.tab', 'conversation.chat.turnTail', 'conversation.chat.commandview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview'],
+    '九个座位都必须被真的注册')
   const view=calls.find(c=>c.def?.name==='conversation.view')
   eq(view.def.id,'dsh-po06-collaboration-view','native conversation view id')
   ok(typeof view.def.label==='function','native view supplies a label')
@@ -503,7 +503,7 @@ t('功能：apply 真的注册了八个座位（4 个 list 插槽 + 4 个 keyed 
   // 两条注册契约不同：list 座位要唯一 id；keyed 座位要 key（**没有 id**）。
   ok(calls.every((c) => c.def && (typeof c.def.id === 'string' && c.def.id.length > 0
     || typeof c.def.key === 'string' && c.def.key.length > 0)), '每个注册都要带唯一 id（list）或 key（keyed）')
-  eq(calls.filter((c) => c.Comp !== undefined && c.Comp !== null).length, 8, '每个座位都要带组件（不能是 undefined）')
+  eq(calls.filter((c) => c.Comp !== undefined && c.Comp !== null).length, 9, '每个座位都要带组件（不能是 undefined）')
   eq(typeof dispose, 'function', 'apply 必须返回释放函数')
   const before = calls.length
   dispose()
@@ -840,6 +840,69 @@ t('实验性「快速增强」在设置页与详情面板都不再渲染（默�
   ok(!/h\(InferenceControls/.test(code), '不得再渲染 InferenceControls（设置页与详情面板共用同一个表单）')
   ok(/function InferenceControls/.test(src), '组件代码保留（恢复只需放回一行）')
   ok(/data-po06':\s*'inference-controls'/.test(src), '组件内部标记仍在，便于将来核对')
+})
+
+t('Wish native panel: actual queue records drive intervention filter, not model return alone', () => {
+  const items=[{id:'a',action:'do',topic:'Delivered fixture',text:'delivered body',role:'flash',status:'sent-to-worker',time:10,updatedAt:30},{id:'b',action:'do',topic:'Expired fixture',text:'expired body',role:'flash',status:'expired',updatedAt:40},{id:'c',action:'mention',topic:'Quiet fixture',status:'pending',time:50}]
+  const runs=[{id:'run1',kind:'proposal',status:'complete',ms:500,startedAt:1,items:[{id:'a',action:'do',topic:'Delivered fixture',text:'delivered body'},{id:'z',action:'do',topic:'Unrecorded fixture'}]}]
+  let selected='all'
+  const react={createElement:(type,props,...children)=>({type,props,children}),Fragment:'Fragment',useState:v=>[v&&typeof v==='object'&&Array.isArray(v.runs)?{runs,items,loading:false,error:null,deliveryError:null}:v==='all'?selected:v,x=>{if(v==='all')selected=typeof x==='function'?x(selected):x}],useEffect:()=>{},useCallback:f=>f,useMemo:f=>f()}
+  const {mod,calls,dispose}=loadClientModule(undefined,react)
+  const v=mod.__debug.proposalDeliveryView(items)
+  eq(v.sent.map(x=>x.id),['a']);eq(v.expired.map(x=>x.id),['b']);eq(v.byId.get('a').updatedAt,30)
+  const panel=calls.find(x=>x.def?.name==='conversation.view').Comp
+  const flatten=x=>x&&typeof x==='object'?[x,...(x.children||[]).flatMap(flatten)]:[]
+  const render=()=>flatten(panel({sessionId:'fixture'}))
+  let nodes=render()
+  ok(nodes.some(x=>x.props?.['data-delivery-status']==='sent-to-worker'),'run shows actual delivery record')
+  ok(nodes.some(x=>x.props?.['data-delivery-status']==='unknown'),'unmatched item is unknown, never delivered')
+  const summary=nodes.find(x=>x.props?.['data-po06']==='glm-delivery-summary')
+  ok(summary,'native panel shows delivery overview')
+  summary.children[0].props.onClick()
+  nodes=render()
+  eq(nodes.filter(x=>x.props?.['data-po06']==='glm-delivery-item').length,1,'only delivered proposal in intervention filter')
+  ok(JSON.stringify(nodes).includes('delivered body'),'actual text exposed')
+  ok(!JSON.stringify(nodes).includes('expired body'),'expired not counted as intervention')
+  summary.children[1].props.onClick()
+  nodes=render()
+  eq(nodes.filter(x=>x.props?.['data-po06']==='glm-delivery-item').length,1)
+  ok(JSON.stringify(nodes).includes('expired body'),'expired filter shows actual text')
+  dispose()
+})
+
+t('native inline Advisor card filters actual calls by turn',()=>{
+ const runs=[{id:'a',turn:7,step:3,kind:'proposal',status:'complete',ms:520,items:[{action:'do',text:'IN_TURN'}]},{id:'b',turn:8,kind:'proposal',status:'complete',items:[{text:'OTHER_TURN'}]},{id:'c',kind:'proposal',status:'complete',items:[{text:'UNKNOWN_TURN'}]},{id:'old',kind:'proposal',status:'complete',startedAt:5,items:[{text:'HISTORIC_IN_INTERVAL'}]}]
+ const react={createElement:(type,props,...children)=>({type,props,children}),Fragment:'Fragment',useState:v=>[Array.isArray(v)?runs:v,()=>{}],useEffect:()=>{},useCallback:f=>f,useMemo:f=>f()}
+ const {calls,dispose}=loadClientModule(undefined,react)
+ const slot=calls.find(x=>x.def?.name==='conversation.chat.turnTail')
+ eq(slot.def.id,'dsh-po06-inline-advisor')
+ const body=JSON.stringify(slot.Comp({sessionId:'s',turn:{turn:7,start:{time:1},end:{time:10}}}))
+ ok(body.includes('IN_TURN'));ok(body.includes('HISTORIC_IN_INTERVAL'));ok(!body.includes('OTHER_TURN'));ok(!body.includes('UNKNOWN_TURN'))
+ eq(slot.Comp({sessionId:'s',turn:{turn:99,start:{time:20},end:{time:30}}}),null)
+ eq(slot.def.inject('s'),{sessionId:'s'})
+ dispose()
+})
+
+t('live advisor anchor selects only current turn activity and yields to closed or existing tail card',()=>{
+ const {mod,dispose}=loadClientModule();const anchor=mod.__debug.liveAdvisorAnchor
+ const row=turn=>({hasAttribute:k=>k==='data-chat-turn',getAttribute:k=>String(turn)})
+ const older=row(17),active=row(18);let closed=false,tail=false
+ const flow={children:[older,active,{hasAttribute:()=>false}],querySelector:s=>s.startsWith('button')?closed?{}:null:tail?{}:null}
+ eq(anchor(flow,18),active);eq(anchor(flow,17),null);closed=true;eq(anchor(flow,18),null);closed=false;tail=true;eq(anchor(flow,18),null);eq(anchor(null,18),null);dispose()
+})
+
+t('background advisor reuses inherited typography and theme accent of original advisor card',()=>{
+ const react={createElement:(type,props,...children)=>({type,props,children}),Fragment:'Fragment',useState:v=>[v,()=>{}],useEffect:()=>{},useCallback:f=>f,useMemo:f=>f()}
+ const {mod,dispose}=loadClientModule(undefined,react);const {AdvisorCallGroup,BackgroundAdvisorRun}=mod.__debug
+ const run={id:'r',kind:'proposal',status:'complete',ms:100,question:{todos:['test focus']},items:[{action:'do',text:'response',deliveryStatus:'sent-to-worker'}]}
+ const group=AdvisorCallGroup({rows:[run],turnNumber:1});eq(group.props.style.fontFamily,'inherit');eq(group.props.style.fontSize,'var(--dsh-content-font-size-secondary,13px)')
+ const card=BackgroundAdvisorRun({run});const flatten=x=>x&&typeof x==='object'?[x,...(x.children||[]).flatMap(flatten)]:[]
+ const nodes=flatten(card);ok(nodes.filter(x=>x.props?.style?.color==='var(--po06-acc)').length>=3,'blue title and two section heads');ok(nodes.some(x=>x.props?.style?.fontFamily==='inherit'),'body follows host font');ok(JSON.stringify(card).includes('test focus'));ok(JSON.stringify(card).includes('response'));dispose()
+})
+
+t('actual request snapshot shows system prompt, input, lens and attached card text; historical calls remain unknown',()=>{
+ const react={createElement:(type,props,...children)=>({type,props,children}),Fragment:'Fragment',useState:v=>[v,()=>{}],useEffect:()=>{},useCallback:f=>f,useMemo:f=>f()};const {mod,dispose}=loadClientModule(undefined,react)
+ const {RequestSnapshotView,BackgroundRequestDetails}=mod.__debug;const request={provider:'litellm',model:'flash',reasoningEffort:'medium',system:'SYSTEM_FIXTURE',lensName:'stock',payload:{originalUser:'USER_FIXTURE',domainLens:'LENS_FIXTURE',domainCards:[{id:'D14',text:'CARD_FIXTURE',complete:true,sha256:'abc'}]}};const tree=JSON.stringify(RequestSnapshotView({request}));for(const str of ['SYSTEM_FIXTURE','USER_FIXTURE','LENS_FIXTURE','CARD_FIXTURE','D14'])ok(tree.includes(str),str+' shows in recorded request');const historical=JSON.stringify(BackgroundRequestDetails({sessionId:'s',run:{id:'r'}}));ok(historical.includes('历史调用未保存完整 Request'));dispose()
 })
 
 const total = pass + failures.length

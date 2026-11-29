@@ -24,7 +24,7 @@ import {
 } from './wire.js'
 import { verifyHtmlFile } from './verifier-html.js'
 import { loadLlmLib } from './llm-lib.js'
-import { createMetaSupervisor, inferMeta, META_WORKFLOW, createCollaborationLedger, mergeCollaborationRuns } from './meta-supervisor.js'
+import { createMetaSupervisor, inferMeta, META_WORKFLOW, createCollaborationLedger, mergeCollaborationRuns, attachProposalDelivery, createBackgroundRequestStore } from './meta-supervisor.js'
 import { createProposalStore, createLensRegistry, canQueueProposal } from './proposals.js'
 import { execFile } from 'node:child_process'
 // P10 步骤 2/3：设置里的 `historyMode`/`turns`/`readTools` 三项的**行为落地**
@@ -2236,6 +2236,7 @@ export function apply(ctx, config) {
   const advisorProgress = createAdvisorProgress({ home: DSH_HOME })
   let metaSupervisor=null,proposalDecision=null
   const proposalStore=createProposalStore({path:join(DSH_HOME,'po06-proposals.jsonl')})
+  const backgroundRequests=createBackgroundRequestStore({path:join(DSH_HOME,'po06-advisor-requests.jsonl')})
   const lensRegistry=createLensRegistry({path:join(DSH_HOME,'po06-lenses.json')})
   if(pluginConfig.metaSupervisor===true) ctx.inject(['llm'],scope=>{
     const eligible=session=>{
@@ -2271,9 +2272,10 @@ export function apply(ctx, config) {
         })}catch{return []}
       },
       log:row=>{
-        const {text,...metadata}=row
+        const {text,request,...metadata}=row
+        if(request){metadata.requestRecorded=backgroundRequests.add(row);metadata.lensName=request.lensName||null}
         appendWireLog({trigger:'meta-supervisor',...metadata})
-        if(text||row.status==='start')try{appendFileSync(join(DSH_HOME,'po06-supervisor-notes.jsonl'),JSON.stringify(row)+'\n',{mode:0o600})}catch{}
+        if(text||row.status==='start')try{appendFileSync(join(DSH_HOME,'po06-supervisor-notes.jsonl'),JSON.stringify({...metadata,...(text?{text}:{})})+'\n',{mode:0o600})}catch{}
       },
     })
     metaSupervisor=supervisor
@@ -2682,7 +2684,8 @@ let syncAdvisorToolsRef=null
       try {
         adapter.controlApiDisposer = registerControlApi({ webServer: scope.webServer }, {
           home: DSH_HOME, version: PKG_VERSION, now: () => Date.now(),
-          collaborationRuns:sid=>mergeCollaborationRuns(collaborationHistory().list(sid),advisorProgress.list(sid)),
+          collaborationRuns:sid=>attachProposalDelivery(mergeCollaborationRuns(collaborationHistory().list(sid),advisorProgress.list(sid)),proposalStore.list(sid)),
+          backgroundRequest:(sid,run)=>backgroundRequests.get(sid,run),
           proposals:sid=>proposalStore.list(sid).filter(x=>x.action!=='note'),
           proposalDecision:args=>proposalDecision?.(args)||{ok:false,reason:'proposal-engine-disabled'},
           lensList:()=>lensRegistry.list(),lensSearch:q=>({domains:lensRegistry.search(q),drafts:lensRegistry.searchDrafts(q)}),lensCards:(cwd,q)=>lensRegistry.readCards({header:{cwd}},q),lensImport:args=>lensRegistry.importLens(args),lensBind:args=>lensRegistry.bind(args),

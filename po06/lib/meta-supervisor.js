@@ -1,5 +1,6 @@
 // Experimental event-driven sidecar: no tools, no stage state machine, no blocking inference.
 import { randomUUID } from 'node:crypto'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { isRealUserInput, extractUserText } from './wire.js'
 import { createProposalStore, createLensRegistry } from './proposals.js'
 
@@ -131,7 +132,7 @@ export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=
     }
     return s
   }
-  function launch(session,s,role,reason,time) {
+  function launch(session,s,role,reason,time,step={}) {
     if(disposed||s.running[role]||s.pending[role])return
     const r=s.role[role],controller=new AbortController(),sid=String(session.id)
     const identity={goalId:s.goal?.id||null,revision:s.goal?.revision||null,requestId:s.humanId}
@@ -143,31 +144,34 @@ export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=
     let domainCards=role==='flash'?(lenses.readCards?.(session,focus)||[]):[]
     if(role==='flash'&&!domainCards.length)domainCards=lenses.readCards?.(session,[s.human,s.goal?.objective].filter(Boolean).join('\n'))||[]
     const prior=store.current(scope)
+    const expired=role==='flash'?prior.filter(x=>x.action==='do'&&x.role==='flash'&&x.status==='expired'&&!x.recheckedAt&&!x.revisitedFrom&&x.revision===scope.revision&&x.requestId===scope.requestId).slice(-3):[]
+    const revisit=expired.map(x=>x.id)
     const route=routeFor(session,role)
     if(!route?.provider||!route?.model)return
     const {model}=route
     const goalLimit=role==='kimi'?5000:1800
     const currentGoal=s.goal?.objective||''
-    const payload={reason,originalUser:s.originalUser||s.human,latestUser:s.human,originalGoal:boundedGoal(s.originalGoal,goalLimit),currentGoal:currentGoal===s.originalGoal&&currentGoal.length>1800?'Unchanged from originalGoal':boundedGoal(currentGoal,goalLimit),todos:s.todos.filter(t=>t.status!=='completed').slice(0,6),recent:s.recent.slice(-8),recentCompleted:s.todos.filter(t=>t.status==='completed').slice(-3),previous:s.notes.slice(-2).map(x=>x.text),...(lens?{domainLens:lens.text,...(domainCards.length?{domainCards}:{}),cachedDomainDimensions:lens.name==='generic'?s.lensCache||null:null}:{}),previousTitles:prior.slice(-24).map(x=>x.topic),rejectedTopics:prior.filter(x=>x.status==='rejected').map(x=>x.topic)}
+    const payload={reason,originalUser:s.originalUser||s.human,latestUser:s.human,originalGoal:boundedGoal(s.originalGoal,goalLimit),currentGoal:currentGoal===s.originalGoal&&currentGoal.length>1800?'Unchanged from originalGoal':boundedGoal(currentGoal,goalLimit),todos:s.todos.filter(t=>t.status!=='completed').slice(0,6),recent:s.recent.slice(-8),recentCompleted:s.todos.filter(t=>t.status==='completed').slice(-3),previous:s.notes.slice(-2).map(x=>x.text),...(lens?{domainLens:lens.text,...(domainCards.length?{domainCards}:{}),cachedDomainDimensions:lens.name==='generic'?s.lensCache||null:null}:{}),...(expired.length?{expiredSuggestions:expired.map(x=>({id:x.id,topic:x.topic,text:safe(x.text,800)}))}:{}),previousTitles:prior.slice(-24).map(x=>x.topic),rejectedTopics:prior.filter(x=>x.status==='rejected').map(x=>x.topic)}
+    const system=PROMPTS[role]+(role==='flash'&&['advisor-protocol','tool-failure'].includes(reason)?'\n连续失败：使用 5 Whys 和最小区分实验，优先 [do] 区分协议/格式与真实故障，保留已有效证据，停止无增益重试。':'')+CONTRACT+(expired.length?'\nExpired suggestions were NOT delivered. Reassess against CURRENT evidence; discard resolved or irrelevant items. Only if an issue remains material, give a concrete updated [do] with the same stable topic and new evidence/action; never repeat expired wording or assume a failure remains. No extra consultation is needed.':'')+(domainCards.length?'\nActual registered domain cards are attached: use only applicable conditions and evidence; cite card IDs/paths and distinguish source claims from verified results. Do not claim outcome effectiveness from a card.':'')+(role==='flash'?FLASH_LENS_CONTRACT:'\nDo not emit domain lens drafts or local implementation advice; [do] is reserved for meaningful Goal recovery.')
     const started=now(),launchStep=s.steps,runId=randomUUID()
     let settled=false
     const finish=(status,extra={})=>{if(settled)return;settled=true;log({sessionId:sid,role,model,runId,status,ms:now()-started,...identity,...extra})}
     controller.signal.addEventListener('abort',()=>finish('cancelled',{reason:'context-changed-or-disposed'}),{once:true})
     // Prepare all inputs before acquiring the one-in-flight slot.
-    log({sessionId:sid,role,model,reason,status:'start',runId,time,...identity,...(domainCards.length?{domainCards:domainCards.map(({id,path,sha256})=>({id,path,sha256}))}:{})})
+    log({sessionId:sid,role,model,reason,status:'start',runId,time,request:{provider:route.provider,model,reasoningEffort:route.reasoningEffort||(role==='kimi'||model==='k3.1-pro'?'high':'medium'),system,payload,lensName:lens?.name||null},...(Number.isSafeInteger(step.turn)?{turn:step.turn,step:step.step}:{}),...identity,question:{todos:payload.todos.filter(t=>t.status==='in_progress').slice(0,3).map(t=>safe(t.content,300)),recent:payload.recent.slice(-3).map(x=>({...(x.tool?{tool:x.tool}:{}),...(x.description?{description:safe(x.description,180)}:{}),...(x.failure?{failure:x.failure}:{}),...(x.reported?{reported:x.reported}:{})})),...(expired.length?{recheck:expired.map(x=>safe(x.topic,100))}:{})},...(domainCards.length?{domainCards:domainCards.map(({id,path,sha256})=>({id,path,sha256}))}:{})})
     r.count++;r.lastStep=s.steps;r.lastTime=time;s.running[role]=controller
     // Never await this promise from the event or pre-step hook.
-    void Promise.resolve().then(()=>infer({...route,role,system:PROMPTS[role]+(role==='flash'&&['advisor-protocol','tool-failure'].includes(reason)?'\n连续失败：使用 5 Whys 和最小区分实验，优先 [do] 区分协议/格式与真实故障，保留已有效证据，停止无增益重试。':'')+CONTRACT+(domainCards.length?'\nActual registered domain cards are attached: use only applicable conditions and evidence; cite card IDs/paths and distinguish source claims from verified results. Do not claim outcome effectiveness from a card.':'')+(role==='flash'?FLASH_LENS_CONTRACT:'\nDo not emit domain lens drafts or local implementation advice; [do] is reserved for meaningful Goal recovery.'),payload,signal:controller.signal})).then(raw=>{
+    void Promise.resolve().then(()=>infer({...route,role,system,payload,signal:controller.signal})).then(raw=>{
       if(controller.signal.aborted||disposed||states.get(sid)!==s||s.running[role]!==controller||!enabled(session)){finish('cancelled',{reason:'context-changed-or-disabled'});return}
       const reply=parseMetaReply(raw)
       if(!reply){finish('invalid-output',{reason:'unrecognized-reply-format'});return}
-      if(reply.action==='on_track'){finish('on_track');return}
+      if(reply.action==='on_track'){if(revisit.length)store.markRechecked(scope,revisit);finish('on_track');return}
       if(reply.lens&&lens?.name==='generic'&&!s.lensCache){s.lensCache=reply.lens;lenses.draft({...scope,text:reply.lens})}
       const items=reply.action==='batch'?reply.items:[{action:reply.action==='steer'?'do':reply.action,topic:reply.text.split(/[。.!?;；]/)[0].slice(0,100),text:reply.text}]
       const accepted=[]
       for(const candidate of items){
         // Old 'steer' is an immediate correction, not cosmetic mention.
-        const record=store.add(scope,{...candidate,role})
+        const record=store.add(scope,{...candidate,role},{revisit})
         if(!record)continue
         accepted.push({id:record.id,action:record.action,topic:record.topic,text:record.text})
         log({sessionId:sid,role,model,runId,status:record.action,ms:now()-started,...identity,text:record.text})
@@ -185,6 +189,7 @@ export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=
         const items=store.summary(scope,'late:'+s.lastEndedTurn+':'+launchStep)
         if(items.length)try{notify({kind:'summary',sessionId:sid,items})}catch{}
       }
+      if(revisit.length)store.markRechecked(scope,revisit)
       finish('complete',{outcome:accepted.length?'proposals':'no-new-proposals',returned:items.length,accepted:accepted.length,items:accepted})
     }).catch(error=>{finish(controller.signal.aborted?'cancelled':error?.name==='TimeoutError'?'timeout':'failed',{reason:safe(error?.message||error,300)})})
       .finally(()=>{if(s.running[role]===controller)delete s.running[role]})
@@ -257,7 +262,7 @@ export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=
     const periodic=(s.steps-f.lastStep>=flashEvery||time-f.lastTime>=flashMs)
     if(ready&&(!!boundary||repeated||f.count===0||periodic)&&(!repeated||s.steps-f.lastStep>=flashGap)){
       if(!s.running.flash&&!s.pending.flash) {
-        launch(session,s,'flash',repeated?(s.protocolFailures>=2?'advisor-protocol':s.lastFailure):boundary||'progress',time)
+        launch(session,s,'flash',repeated?(s.protocolFailures>=2?'advisor-protocol':s.lastFailure):boundary||'progress',time,d)
         s.signal='';s.failures=0;s.lastFailure='';if(s.protocolFailures>=2)s.protocolFailures=0
       }
     }
@@ -265,7 +270,7 @@ export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=
       const oldEnough=s.goalStartedAt!==null&&time-s.goalStartedAt>=kimiStartMs
       const first=k.count===0&&oldEnough&&(s.steps>=8||!!boundary||s.steps>0)
       const later=oldEnough&&k.count>0&&((boundary==='goal-revision'&&time-k.lastTime>=15*60_000)||(time-k.lastTime>=kimiMs&&(!!boundary||s.steps-k.lastStep>=200)))
-      if(first||later)launch(session,s,'kimi',first?'long-horizon-checkpoint':boundary||'long-horizon-reassessment',time)
+      if(first||later)launch(session,s,'kimi',first?'long-horizon-checkpoint':boundary||'long-horizon-reassessment',time,d)
     }
   }
   function markQueued(session,items){for(const x of items)if(x.id)store.status(String(session.id),x.id,'sent-to-worker')}
@@ -346,7 +351,7 @@ export function createCollaborationLedger({now=Date.now,limit=80}={}){
     }
     if(r.model)row.model=r.model
     if(r.trigger==='meta-supervisor'){
-      if(r.status==='start'){row.reason=r.reason;row.cards=(r.domainCards||[]).map(({id,path})=>({id,path}));return}
+      if(r.status==='start'){row.reason=r.reason;if(r.requestRecorded===true)row.requestRecorded=true;if(r.lensName)row.lensName=r.lensName;if(r.question)row.question=r.question;if(Number.isSafeInteger(r.turn)){row.turn=r.turn;row.step=r.step};row.cards=(r.domainCards||[]).map(({id,path})=>({id,path}));return}
       if(['do','mention','note','propose','steer'].includes(r.status)){
         if(row.legacy){row.status='complete';row.ms=r.ms;row.items.push({action:r.status,text:r.text||''})}
         return
@@ -388,4 +393,33 @@ export function mergeCollaborationRuns(history,progress){
     else rows.push(live)
   }
   return rows.sort((a,b)=>b.startedAt-a.startedAt).slice(0,80)
+}
+
+// Present delivery receipts alongside actual advisor calls, without another poll.
+export function attachProposalDelivery(runs,proposals){
+  const byId=new Map(proposals.map(p=>[p.id,p]))
+  return runs.map(run=>({...run,items:(run.items||[]).map(item=>{
+    const p=byId.get(item.id)
+    return p?{...item,deliveryStatus:p.status,deliveryAt:p.updatedAt||null,...(p.recheckedAt?{recheckedAt:p.recheckedAt}:{}),...(p.revisitedFrom?{revisitedFrom:p.revisitedFrom}:{})}:item
+  })}))
+}
+
+// Full presentation snapshot is stored separately from the hot collaboration feed.
+// Read only when the user expands Request; never log credentials or transport options.
+export function createBackgroundRequestStore({path,read,write}={}){
+  function add({sessionId,runId,time,request}){
+    if(!request||!sessionId||!runId)return false
+    try{
+      const copy=JSON.parse(JSON.stringify(request),(_key,value)=>typeof value==='string'?redact(value):value)
+      const line=JSON.stringify({sessionId,runId,time,request:copy})+'\n'
+      if(Buffer.byteLength(line)>256*1024)return false
+      if(write)write(line);else if(path)appendFileSync(path,line,{mode:0o600});else return false
+      return true
+    }catch{return false}
+  }
+  function get(sessionId,runId){
+    try{const lines=(read?read():path?readFileSync(path,'utf8'):'').split('\n');for(let i=lines.length-1;i>=0;i--){try{const row=JSON.parse(lines[i]);if(row.sessionId===sessionId&&row.runId===runId)return row.request}catch{}}}catch{}
+    return null
+  }
+  return {add,get}
 }

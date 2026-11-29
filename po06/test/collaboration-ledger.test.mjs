@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createCollaborationLedger,mergeCollaborationRuns} from '../lib/meta-supervisor.js'
+import {createCollaborationLedger,mergeCollaborationRuns,attachProposalDelivery} from '../lib/meta-supervisor.js'
 test('history groups actual calls, preserves details and distinguishes unknown old results',()=>{
  const l=createCollaborationLedger({now:()=>500000})
  const base={sessionId:'s',trigger:'meta-supervisor',role:'kimi',model:'k3.1-pro',time:1}
@@ -29,4 +29,13 @@ test('historical final review has one row when matching persisted detailed resul
  assert.equal(rows[0].id,'run')
  assert.equal(rows[0].summary,'finding')
  assert.equal(mergeCollaborationRuns([{...old,startedAt:1}],[{...result,startedAt:4000}]).length,2)
+})
+
+
+test('actual supervisor start preserves turn and step for inline view',()=>{
+ const l=createCollaborationLedger({now:()=>1000});l.ingest({sessionId:'s',trigger:'meta-supervisor',role:'flash',runId:'r',status:'start',time:100,turn:5,step:12,question:{todos:['work']}});l.ingest({sessionId:'s',trigger:'meta-supervisor',role:'flash',runId:'r',status:'complete',ms:200});const [row]=l.list('s');assert.equal(row.turn,5);assert.equal(row.step,12);assert.deepEqual(row.question,{todos:['work']})
+})
+
+test('attach delivery receipts only by actual proposal IDs, unmatched status stays unknown',()=>{
+ const result=attachProposalDelivery([{id:'run',items:[{id:'a',text:'advice'},{id:'b',text:'historical'}]}],[{id:'a',status:'sent-to-worker',updatedAt:123}]);assert.equal(result[0].items[0].deliveryStatus,'sent-to-worker');assert.equal(result[0].items[0].deliveryAt,123);assert.equal(result[0].items[1].deliveryStatus,undefined)
 })
