@@ -5,11 +5,11 @@ import { ADVISOR_WORKFLOW, withAdvisorWorkflow } from '../lib/advisor-workflow.j
 
 test('the compact workflow assigns local tests and stage checks to GLM and reserves Sol for final review', () => {
   assert.ok(ADVISOR_WORKFLOW.length < 1700)
-  assert.match(ADVISOR_WORKFLOW, /GLM 实现、跑相关测试/)
-  assert.match(ADVISOR_WORKFLOW, /阶段与完整 Goal 由 GLM 对照真实测试/)
+  assert.match(ADVISOR_WORKFLOW, /Worker 实现、跑相关测试/)
+  assert.match(ADVISOR_WORKFLOW, /阶段与完整 Goal 由 Worker 对照真实测试/)
   for (const action of ['start_task', 'define_stage', 'activate_stage', 'advance']) assert.ok(!ADVISOR_WORKFLOW.includes(action))
   assert.match(ADVISOR_WORKFLOW, /完整变更和测试都就绪.*合并一次 advisorRoute="review", scope="general"/)
-  assert.match(ADVISOR_WORKFLOW, /GLM 核实、修复、重测/)
+  assert.match(ADVISOR_WORKFLOW, /Worker 核实、修复、重测/)
   assert.match(ADVISOR_WORKFLOW, /await tools.consult_task/)
   assert.match(ADVISOR_WORKFLOW, /用户取消仍有效/)
 })

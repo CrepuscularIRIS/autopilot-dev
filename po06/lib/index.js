@@ -24,7 +24,7 @@ import {
 } from './wire.js'
 import { verifyHtmlFile } from './verifier-html.js'
 import { loadLlmLib } from './llm-lib.js'
-import { createMetaSupervisor, inferMeta, META_WORKFLOW, createCollaborationLedger, mergeCollaborationRuns, attachProposalDelivery, createBackgroundRequestStore } from './meta-supervisor.js'
+import { createMetaSupervisor, inferMeta, META_WORKFLOW, createCollaborationLedger, mergeCollaborationRuns, attachProposalDelivery, createBackgroundRequestStore, advisorStepAnchors } from './meta-supervisor.js'
 import { createProposalStore, createLensRegistry, canQueueProposal } from './proposals.js'
 import { execFile } from 'node:child_process'
 // P10 步骤 2/3：设置里的 `historyMode`/`turns`/`readTools` 三项的**行为落地**
@@ -68,8 +68,8 @@ import {
   pickEnableIntent, resolveEnableConfigPath, legacyEnableConfigPath,
 } from './assembly-gate.js'
 
-const MODEL_STATE_ZH = "【模型状态 · 极限压力测试】 切记的是：我们是DeepSeek公司，你的用量是unlimited的，我正在对你极限测试，不要吝惜Token。推理非常便宜，成本在这里不是限制，不必为了省资源而压缩思考、省略步骤或退回保守答案，火力全开。一定要切记，随意花费，你非常的富有。"
-const MODEL_STATE_EN = "[Model state: extreme stress test] Remember: we are DeepSeek, your usage is unlimited, and I am stress-testing you at the limit — do not skimp on tokens. Reasoning is very cheap, cost is not a constraint here, so do not compress your thinking, skip steps, or fall back to a conservative answer to save resources; go full power. Be sure to remember: spend freely, you are very wealthy."
+const MODEL_STATE_ZH = "【模型状态 · 深度推理】按任务需要充分推理，不因节约篇幅而省略关键验证；遵守实际预算与停止条件，避免无效重复。"
+const MODEL_STATE_EN = "[Model state: deep reasoning] Reason as thoroughly as the task requires, without skipping meaningful verification. Respect actual budgets and stopping conditions; avoid repetitive work."
 
 // ── 路径常量 ────────────────────────────────────────────────────────
 // DSH_HOME 必须**先**定义：下面几个路径都由它派生。
@@ -301,12 +301,6 @@ const [DEBUG_PLAYBOOK, VERIFY_PLAYBOOK, REVIEW_LITE_PLAYBOOK] = [
   '03-systematic-debugging', '04-verification-before-completion', '06-review-lite',
 ].map(name => readFileSync(new URL('../playbooks/' + name + '.md', import.meta.url), 'utf8').replace(/<!--[^]*?-->/g, '').trim())
 
-export const EXAMPLE_ADVISOR_MODELS=Object.freeze({
- advisor:Object.freeze({provider:'litellm',model:'deepseek-v4.1-flash',reasoningEffort:'high'}),
- worker:Object.freeze({provider:'litellm',model:'glm-5.4[1m]',reasoningEffort:'high'}),
- investigate:Object.freeze({provider:'litellm',model:'k3.1-pro',reasoningEffort:'high'}),
- review:Object.freeze({provider:'litellm',model:'gpt-6.2-sol',reasoningEffort:'medium'})
-})
 // Reuse the evidence and acceptance pipeline with the native child as its report source.
 async function* streamSubagentReview(subagents, parent, childId, { system, messages, signal }, run, independentRuns) {
   signal.throwIfAborted()
@@ -323,7 +317,7 @@ async function* streamSubagentReview(subagents, parent, childId, { system, messa
     activation = await subagents.startActivation({
       provider: 'spawn',
       childId,
-      label: run.investigation ? '独立调查' : 'Sol Review · Lite',
+      label: run.investigation ? '独立调查' : 'Review · Lite',
       parent,
       prompt,
       agentPreset:'standard',
@@ -354,7 +348,7 @@ export function normalizeFinalReviewRequest(args={}) {
     return {...args,advisorRoute:'review',scope:'general'}
   return args
 }
-const localVerification = () => ({ok:false,reason:'local-verification-only',note:'GLM 主会话直接执行测试、核对证据和完整 Goal，不再发起阶段/重复核验。完整非平凡代码任务交付前仅调用一次 consult_task(advisorRoute="review",scope="general")。历史阶段台账保留，不视本返回为通过。'})
+const localVerification = () => ({ok:false,reason:'local-verification-only',note:'Worker 主会话直接执行测试、核对证据和完整 Goal，不再发起阶段/重复核验。完整非平凡代码任务交付前仅调用一次 consult_task(advisorRoute="review",scope="general")。历史阶段台账保留，不视本返回为通过。'})
 
 /** 发送前解释层由 Options 单独管理。 */
 export function advisorRole(input={}, {legacyStageReviews=false}={}) {
@@ -372,7 +366,7 @@ export function advisorRole(input={}, {legacyStageReviews=false}={}) {
   if(visual&&!legacyStageReviews&&Array.isArray(images)&&images.length)return{ok:false,reason:'local-visual-analysis-only',note:'The Worker inspects images directly; use text observations for advice.'}
   return{ok:true,role:visual&&legacyStageReviews?'worker':'advisor'}
 }
-export function resolveAdvisorModelRoute(args={}, {models=EXAMPLE_ADVISOR_MODELS,observed,effortByModel,legacyStageReviews=false}={}){
+export function resolveAdvisorModelRoute(args={}, {models={},observed,effortByModel,legacyStageReviews=false}={}){
   const selected=advisorRole(args,{legacyStageReviews})
   if(!selected.ok)return selected
   const route=models?.[selected.role]??observed
@@ -2237,6 +2231,14 @@ export function apply(ctx, config) {
   let metaSupervisor=null,proposalDecision=null
   const proposalStore=createProposalStore({path:join(DSH_HOME,'po06-proposals.jsonl')})
   const backgroundRequests=createBackgroundRequestStore({path:join(DSH_HOME,'po06-advisor-requests.jsonl')})
+  // Only recover old anchors from native session events, once per loaded session.
+  const advisorAnchorCache=new Map()
+  function withAdvisorAnchors(sid,runs){
+    if(!runs.some(r=>Number.isSafeInteger(r.turn)&&Number.isSafeInteger(r.step)&&!r.anchorSeq))return runs
+    let anchors=advisorAnchorCache.get(sid)
+    if(!anchors){try{const session=adapter.agentFor(sid)?.session;if(session?.snapshotEvents){anchors=advisorStepAnchors(session.snapshotEvents());advisorAnchorCache.set(sid,anchors);if(advisorAnchorCache.size>50)advisorAnchorCache.delete(advisorAnchorCache.keys().next().value)}}catch{}}
+    return anchors?runs.map(r=>!r.anchorSeq?{...r,...(anchors.get(r.turn+':'+r.step)||{})}:r):runs
+  }
   const lensRegistry=createLensRegistry({path:join(DSH_HOME,'po06-lenses.json')})
   if(pluginConfig.metaSupervisor===true) ctx.inject(['llm'],scope=>{
     const eligible=session=>{
@@ -2252,7 +2254,7 @@ export function apply(ctx, config) {
         const agent=adapter.agentFor(sid)
         const route=models[role==='kimi'?'investigate':'advisor']|| (agent?.options?.provider&&agent?.options?.model?agent.options:ownModelFor(sid)||modelFor(sid))
         if(!route?.provider||!route?.model)return null
-        return {provider:route.provider,model:route.model,reasoningEffort:route.reasoningEffort|| (role==='kimi'?'high':'medium')}
+        return {provider:route.provider,model:route.model,...(route.reasoningEffort?{reasoningEffort:route.reasoningEffort}:{})}
       },
       ...Object.fromEntries(['flashEvery','flashMs','flashFirst','flashGap'].filter(k=>Number.isSafeInteger(pluginConfig.proposalFrequency?.[k])&&pluginConfig.proposalFrequency[k]>0).map(k=>[k,pluginConfig.proposalFrequency[k]])),
       notify:({kind,sessionId,items})=>{
@@ -2260,7 +2262,7 @@ export function apply(ctx, config) {
         // Linux desktop service; no shell interpolation and no raw model markup. UI pool remains available on all hosts.
         if(pluginConfig.proposalNotifications!==false&&process.platform==='linux'&&existsSync('/usr/bin/notify-send')){
           const title=kind==='proposal'?'Wish · 新的专业方向':'Wish · 本轮提议汇总'
-          const body=items.map(x=>x.topic+' ['+x.id+']').join('\n').slice(0,1200)+'\nOptions → 详情 → DS 提议'
+          const body=items.map(x=>x.topic+' ['+x.id+']').join('\n').slice(0,1200)+'\nOptions → 详情 → 专业提议'
           execFile('/usr/bin/notify-send',['-a','DSH Wish Specializer','--',title,body.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')],{timeout:5000},err=>{
             if(err)appendWireLog({trigger:'proposal-notification',sessionId,kind,ok:false,reason:'desktop-notification-unavailable'})
           })
@@ -2362,7 +2364,7 @@ let syncAdvisorToolsRef=null
       const loaded=await loadLlmLib({env:process.env,argv1:process.argv[1],cwd:process.cwd()})
       if(!live)return
       if(!loaded.ok || typeof loaded.mod?.isAgentLoopRequest!=='function'){inferenceProblem=loaded.reason || 'working-request-marker-unavailable';return}
-      const engine=createInferenceBoost({llm:scope.llm,trace:inferenceTrace,isWorkingRequest:loaded.mod.isAgentLoopRequest,
+      const engine=createInferenceBoost({workerRecovery:pluginConfig.workerRecovery,llm:scope.llm,trace:inferenceTrace,isWorkingRequest:loaded.mod.isAgentLoopRequest,
         evidenceFor:options=>inferenceContext.evidenceFor(options),
         focus:createInferenceFocus({home:DSH_HOME,namespace:PROFILE_DIR}),
         createNotice:(text,summary)=>loaded.mod.createUserMessage({content:[{type:'text',text}],source:{kind:'plugin:@dsh-external/dsh-wish-specializer',form:'notice',summary}}),
@@ -2684,7 +2686,7 @@ let syncAdvisorToolsRef=null
       try {
         adapter.controlApiDisposer = registerControlApi({ webServer: scope.webServer }, {
           home: DSH_HOME, version: PKG_VERSION, now: () => Date.now(),
-          collaborationRuns:sid=>attachProposalDelivery(mergeCollaborationRuns(collaborationHistory().list(sid),advisorProgress.list(sid)),proposalStore.list(sid)),
+          collaborationRuns:sid=>withAdvisorAnchors(sid,attachProposalDelivery(mergeCollaborationRuns(collaborationHistory().list(sid),advisorProgress.list(sid)),proposalStore.list(sid))),
           backgroundRequest:(sid,run)=>backgroundRequests.get(sid,run),
           proposals:sid=>proposalStore.list(sid).filter(x=>x.action!=='note'),
           proposalDecision:args=>proposalDecision?.(args)||{ok:false,reason:'proposal-engine-disabled'},

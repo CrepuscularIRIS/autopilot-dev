@@ -16,7 +16,14 @@ import {
   executeExternalReadOnlyTool,
   runReadOnlyToolLoop,
 } from '../lib/read-tools.js'
-import { readToolsFor, resolveAdvisorModelRoute, advisorRole } from '../lib/index.js'
+import { readToolsFor, resolveAdvisorModelRoute as resolveRoute, advisorRole } from '../lib/index.js'
+const EXAMPLE_ADVISOR_MODELS=Object.freeze({
+ advisor:Object.freeze({provider:'litellm',model:'deepseek-v4.1-flash',reasoningEffort:'high'}),
+ worker:Object.freeze({provider:'litellm',model:'glm-5.4[1m]',reasoningEffort:'high'}),
+ investigate:Object.freeze({provider:'litellm',model:'k3.1-pro',reasoningEffort:'high'}),
+ review:Object.freeze({provider:'litellm',model:'gpt-6.2-sol',reasoningEffort:'medium'})
+})
+const resolveAdvisorModelRoute=(args,options={})=>resolveRoute(args,{models:EXAMPLE_ADVISOR_MODELS,...options})
 import { ADVISOR_PARAMETERS } from '../lib/advisor.js'
 
 test('budgets and protocol rules are relaxed and fused with intent-scout', () => {
@@ -247,4 +254,12 @@ test('custom model role and provider routes remain portable, including shared mo
  assert.deepEqual(resolveAdvisorModelRoute({mode:'develop_approach'},{models:{},observed}),{ok:true,...observed})
  assert.equal(resolveAdvisorModelRoute({mode:'develop_approach'},{models:{}}).ok,false)
  assert.equal(advisorRole({mode:'review_result',advisorRoute:'review',scope:'general'}).role,'review')
+})
+
+test('no implicit vendor route; same model may serve multiple roles without changing review policy',()=>{
+ const observed={provider:'another-provider',model:'any-model'}
+ assert.equal(resolveRoute({mode:'develop_approach'}).reason,'no-advisor-model-route')
+ assert.deepEqual(resolveRoute({mode:'develop_approach'},{observed}),{ok:true,...observed})
+ assert.equal(advisorRole({mode:'review_result',advisorRoute:'review',scope:'general'}).role,'review')
+ assert.equal(advisorRole({mode:'develop_approach'}).role,'advisor')
 })

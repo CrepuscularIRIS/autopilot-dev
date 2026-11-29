@@ -191,3 +191,12 @@ test('进度 API 透传增量偏移：给了 since 就只回新增，全量字�
   assert.equal(inc2.body.run.reasoningChars,6)
 })
 
+
+test('classification is based on the requested role, not model identity',()=>{
+ const store=createAdvisorProgress()
+ const a=store.start({sessionId:'s',mode:'diagnose_failure',advisorRoute:'investigate',question:'root cause'})
+ const b=store.start({sessionId:'s',mode:'develop_approach',advisorRoute:'default',question:'direction'})
+ store.finish(a,{ok:true,model:'vendor/shared-model'})
+ store.finish(b,{ok:true,model:'vendor/shared-model'})
+ assert.deepEqual(store.list('s').map(r=>[r.kind,r.model]),[['investigation','vendor/shared-model'],['consult','vendor/shared-model']])
+})

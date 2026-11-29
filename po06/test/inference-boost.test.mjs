@@ -15,7 +15,7 @@ const reportedEvidence=()=>({version:1,requestId:'human:4',mode:'diagnose',openI
 function make(responder,settings=config,options={}){
  const trace=createInferenceTrace(),requests=[]
  const llm={resolveModelInfo:async()=>({reasoning:{efforts:[{id:'off'},{id:'low'},{id:'high'},{id:'max'}],defaultEffort:'high'}}),stream(o){requests.push(o);return responder(o,requests.length)}}
- const boost=createInferenceBoost({llm,trace,isWorkingRequest:o=>o.sessionId==='sessionA',settingsFor:()=>settings,...options})
+ const boost=createInferenceBoost({workerRecovery:{provider:"litellm",model:"glm-5.4[1m]"},llm,trace,isWorkingRequest:o=>o.sessionId==='sessionA',settingsFor:()=>settings,...options})
  return{boost,trace,requests,llm}
 }
 const waitGate=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve}}

@@ -1,13 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createMetaSupervisor, parseMetaReply, inferMeta, createBackgroundRequestStore } from '../lib/meta-supervisor.js'
+import { createMetaSupervisor, parseMetaReply, inferMeta, createBackgroundRequestStore, advisorStepAnchors } from '../lib/meta-supervisor.js'
 
+const fixtureRoute=(_session,role)=>({provider:"litellm",model:role==="kimi"?"k3.1-pro":"deepseek-v4.1-flash",reasoningEffort:role==="kimi"?"high":"medium"})
 function fixture(opts={}) {
   let seq=0,time=1000
   const events=[],calls=[],logs=[]
   const session={id:'s',snapshotEvents:()=>events}
   let response=()=>Promise.resolve('on_track'),enabled=true
-  const supervisor=createMetaSupervisor({infer:x=>{calls.push(x);return response(x)},enabled:()=>enabled,log:x=>logs.push(x),now:()=>time,kimiStartMs:0,...opts})
+  const supervisor=createMetaSupervisor({routeFor:fixtureRoute,infer:x=>{calls.push(x);return response(x)},enabled:()=>enabled,log:x=>logs.push(x),now:()=>time,kimiStartMs:0,...opts})
   const emit=(type,data={})=>{const e={type,data,seq:++seq,time};events.push(e);supervisor.observe(session,e)}
   const step=(data={})=>{emit('tool/result',{message:{content:[{type:'text',text:'ok'}]},...data});emit('step/end');time+=1000}
   const user=text=>emit('user/message',{source:{kind:'user'},content:[{type:'text',text}]})
@@ -97,7 +98,7 @@ test('ordinary conversation, disabled mode, inactive goal remain quiet; fallback
 test('native stream uses fixed model, no tools, short isolated request',async()=>{
   let options
   const llm={stream:o=>{options=o;return(async function*(){yield{type:'text-delta',text:'note: one finding'}})()}}
-  assert.equal(await inferMeta(llm,{model:'k3.1-pro',system:'role',payload:{goal:'g'},signal:new AbortController().signal}),'note: one finding')
+  assert.equal(await inferMeta(llm,{provider:'litellm',model:'k3.1-pro',system:'role',payload:{goal:'g'},signal:new AbortController().signal}),'note: one finding')
   assert.equal(options.provider,'litellm')
   assert.equal(options.model,'k3.1-pro')
   assert.equal(options.tools,undefined)
@@ -113,7 +114,7 @@ test('durable Goal attempt budget survives reload and old notes never become new
     ...Array.from({length:3},()=>({status:'start',goalId:'g',revision:1,requestId:'1',role:'kimi',time:1})),
     {status:'steer',goalId:'g',revision:1,requestId:'1',role:'flash',text:'prior correction'}
   ]
-  const m=createMetaSupervisor({restore:()=>rows,infer:async x=>{calls.push(x);return'on_track'}})
+  const m=createMetaSupervisor({routeFor:fixtureRoute,restore:()=>rows,infer:async x=>{calls.push(x);return'on_track'}})
   m.observe(session,{type:'todo/write',seq:3,time:500,data:{todos:[{content:'new work',status:'in_progress'}]}})
   m.observe(session,{type:'step/end',seq:4,time:501,data:{}})
   await new Promise(r=>setImmediate(r))
@@ -201,7 +202,7 @@ test('Goal note survives user refinement and reload without injecting old do',as
  f.user('refinement');f.goal(2,'Refined Goal')
  assert.equal(f.supervisor.notes(f.session)[0].text,'actual audit lead')
  assert.equal(f.supervisor.notes(f.session)[0].earlierGoalRevision,true)
- const reload=createMetaSupervisor({store:f.supervisor.store,infer:async()=> 'on_track'})
+ const reload=createMetaSupervisor({routeFor:fixtureRoute,store:f.supervisor.store,infer:async()=> 'on_track'})
  assert.equal(reload.notes(f.session)[0].text,'actual audit lead')
  assert.equal(reload.take(f.session).length,0)
 })
@@ -224,7 +225,7 @@ test('abort terminates local await even if upstream stream never yields',async()
 test('paused Goal rehydration does not silently restart Flash or Kimi',async()=>{
  const events=[{type:'user/message',seq:1,data:{source:{kind:'user'},content:[{type:'text',text:'goal'}]}},{type:'goal/change',seq:2,data:{goal:{id:'g',revision:2,phase:'paused',objective:'goal'}}}]
  const session={id:'s',snapshotEvents:()=>events},calls=[]
- const m=createMetaSupervisor({infer:async x=>{calls.push(x);return'on_track'}})
+ const m=createMetaSupervisor({routeFor:fixtureRoute,infer:async x=>{calls.push(x);return'on_track'}})
  m.observe(session,{type:'todo/write',seq:3,data:{todos:[{content:'work',status:'in_progress'}]}})
  m.observe(session,{type:'step/end',seq:4,data:{}})
  await new Promise(r=>setImmediate(r))
@@ -380,4 +381,20 @@ test('recorded request is the actual launched system and payload, including the 
 })
 test('background request store redacts display copy, preserves exact safe content and isolates sessions',()=>{
  let text='';const store=createBackgroundRequestStore({read:()=>text,write:line=>text+=line});const request={system:'system prompt',lensName:'stock',payload:{domainLens:'lens text',domainCards:[{id:'D14',text:'card content'}],latestUser:'token=sk-test-secret123456789'}};assert.equal(store.add({sessionId:'s',runId:'r',request,time:1}),true);const read=store.get('s','r');assert.equal(read.system,request.system);assert.equal(read.payload.domainLens,'lens text');assert.deepEqual(read.payload.domainCards,request.payload.domainCards);assert.doesNotMatch(text,/sk-test-secret/);assert.match(request.payload.latestUser,/sk-test-secret/);assert.equal(store.get('another','r'),null);assert.equal(store.get('s','missing'),null)
+})
+
+
+test('native tool identity anchors background advisor at the actual triggering step',async()=>{
+ const f=fixture();f.user('work');f.todo();f.emit('tool/call',{turn:3,step:5,callId:'first'});f.emit('tool/call',{turn:3,step:5,callId:'last'});f.emit('tool/result',{turn:3,step:5,message:{toolCallId:'first',content:[]}});f.emit('step/end',{turn:3,step:5});await f.flush();const start=f.logs.find(x=>x.status==='start');assert.equal(start.anchorCallId,'last');assert.equal(start.turn,3);assert.equal(start.step,5);assert.ok(Number.isSafeInteger(start.anchorSeq));assert.deepEqual(advisorStepAnchors(f.session.snapshotEvents()).get('3:5'),{anchorCallId:'last',anchorSeq:start.anchorSeq})
+})
+
+test('model aliases do not change the goal/proposal role or optional provider reasoning setting',async()=>{
+ const f=fixture({routeFor:()=>({provider:'other-provider',model:'same-model'})})
+ f.user('task');f.goal();f.todo();f.step();await f.flush()
+ assert.deepEqual(f.calls.map(x=>[x.role,x.provider,x.model]),[['flash','other-provider','same-model'],['kimi','other-provider','same-model']])
+ assert.equal(f.calls[0].reasoningEffort,undefined)
+ assert.equal(f.logs.find(x=>x.status==='start').request.reasoningEffort,null)
+ let options
+ await inferMeta({stream:o=>{options=o;return(async function*(){yield{type:'text-delta',text:'on_track'}})()}},{provider:'other-provider',model:'same-model',role:'kimi',system:'p',payload:{},signal:new AbortController().signal})
+ assert.equal(options.provider,'other-provider');assert.equal(options.reasoningEffort,undefined)
 })

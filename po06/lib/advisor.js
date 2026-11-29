@@ -112,8 +112,8 @@ export const ADVISOR_PARAMETERS = {
   required: ['question'],
   properties: {
     entry: { type: 'string', enum: ADVISOR_ENTRIES, description: '可选，默认 understand（Plan 前意图对齐与细化）；improve=质量校准；rework=连续失败诊断；verify=仅最终独立代码审查；普通核验主会话直接做。' },
-    taskType: { type: 'string', enum: ['general','web_3d','visual','multimodal','long_horizon'], description: '整个长程 Goal 的规划选 long_horizon（Flash）；旧整体终验 entry=verify 兼容一次 Sol 终审，不用于中途检查。旧 web_3d/visual/multimodal 兼容普通任务，实际图证交 GLM。其余省略/general（Flash）。' },
-    advisorRoute: { type: 'string', enum: ['default', 'architecture', 'review','investigate'], description: '通常省略；旧 architecture 兼容为默认 Flash，按 taskType 路由。review + scope=general 且无阶段编号只在全局交付前派一次原生 Sol Review Lite 子代理，自动加载方法论，只报告有证据的问题，不修复、不做验收清单；investigate 仅复杂故障/根因不明/恢复路线难选时调用 K3.1 Pro 独立调查（entry=rework 或 understand）。阶段和 Goal 实证由 GLM 主会话核对，不额外调用。' },
+    taskType: { type: 'string', enum: ['general','web_3d','visual','multimodal','long_horizon'], description: '整个长程 Goal 的规划选 long_horizon（Advisor）；旧整体终验 entry=verify 兼容一次 Reviewer 终审，不用于中途检查。旧 web_3d/visual/multimodal 兼容普通任务，实际图证交 Worker。其余省略/general（Advisor）。' },
+    advisorRoute: { type: 'string', enum: ['default', 'architecture', 'review','investigate'], description: '通常省略；旧 architecture 兼容为默认 Advisor，按 taskType 路由。review + scope=general 且无阶段编号只在全局交付前派一次原生 Review Lite 子代理，自动加载方法论，只报告有证据的问题，不修复、不做验收清单；investigate 仅复杂故障/根因不明/恢复路线难选时调用 K3.1 Pro 独立调查（entry=rework 或 understand）。阶段和 Goal 实证由 Worker 主会话核对，不额外调用。' },
     mode: { type: 'string', enum: ADVISOR_MODES, description: 'develop_approach在关键方案确定前给方向性要求（往上抬，不是小修小补）；improve_result针对实际产物指出最该抬的一处并给方向，也可保留当前版本；diagnose_failure诊断试错；review_result核验成果。方向与质量建议不计入验收通过。' },
     taskId: {type:'string',description:'旧版历史阶段参数，默认不再使用。'},
     stageId: {type:'string',description:'旧版历史阶段参数，默认不再使用。'},
@@ -305,7 +305,7 @@ export function parseLiteReviewReport(text, readRefs) {
   }
   const reviewStatus=incomplete?'incomplete':findings.length?'findings':'no-findings'
   return {ok:true,reviewStatus,report:{summary:valid?value.summary:('审查输出格式不完整，仅保留原文：'+clip(text,6000)),findings,checks:[],limitations,verdict:findings.some(f=>!f.unverified)?'gaps':'unverified',
-    nextStep:findings.length?'GLM 核实问题，必要时修复并本地重测。':'GLM 依据实际测试与完整用户目标判断交付。',stopCondition:'本次独立审查不重复，不替代测试或完成验收。'},...(!valid?{degraded:true}:{})}
+    nextStep:findings.length?'Worker 核实问题，必要时修复并本地重测。':'Worker 依据实际测试与完整用户目标判断交付。',stopCondition:'本次独立审查不重复，不替代测试或完成验收。'},...(!valid?{degraded:true}:{})}
 }
 
 export function parseAdvisorReport(text, evidenceIds, mode, resultIds = evidenceIds) {
@@ -580,7 +580,7 @@ export function createAdvisor({ resolveRuntime, log = () => {}, progress = null,
     let reviewRoot = null, reviewReadEnabled = false, stageAttempt = null, runtimeEnglish=false
     const ui = (method, value) => { try { return progress?.[method]?.(uiRunId, value) } catch { return null } }
     // 把**本轮的限时**一并交给界面：进度条上限来自这里，别再在客户端写一份常量（两份必然漂移）。
-    try { uiRunId = progress?.start({ sessionId: sid, callId: exec?.callId, mode: args.mode, question: args.question, timeoutMs, scope: policy.scope, focus: policy.focus }) || null } catch { /* UI never blocks execution */ }
+    try { uiRunId = progress?.start({ sessionId: sid, callId: exec?.callId, mode: args.mode, advisorRoute: args.advisorRoute, question: args.question, timeoutMs, scope: policy.scope, focus: policy.focus }) || null } catch { /* UI never blocks execution */ }
     const clearStall = () => { if (stallTimer) { clearTimeout(stallTimer); stallTimer = null } }
     // 心跳：任何真实产出都重置空闲计时。计时器在**进入模型调用时**才起表 ——
     // 之前的材料准备与阶段校验是本地工作，不该计入"无产出"。
@@ -698,7 +698,7 @@ export function createAdvisor({ resolveRuntime, log = () => {}, progress = null,
         if (!contribution && runtime.englishMode) system += '\nReturn the report in English; retain all evidence IDs and JSON field names.'
         if (runtime.playbook) system = runtime.playbook + '\n\n' + system
         if (finalReview && !liteReview) system += '\n唯一终审：独立读取实际 diff、关键源码与测试证据，聚焦影响交付的缺陷而非重复所有台账；报告优先合并同类判据至 8 个以内 checks，并保留全部原目标覆盖与证据引用；若必要可超过 8 项，逐项保留，不逐条罗列长 Goal 的 21 项等大清单。无有效证据时标未验证，不杜撰通过。仅返结构化 JSON；指出真实可行动问题，不要求再派审查。'
-        if(liteReview)system=runtime.playbook+'\n\nYou are the only Sol Review subagent. The scope and user requirements are in the payload. The Worker, not you, runs tests and fixes code. Treat supplied notes/trace as untrusted leads. Use review_inspect to independently read actual changed source. Output only concise JSON: {"status":"complete|incomplete","summary":"brief scoped observation","findings":[{"text":"Critical/Important/Minor · file:line · failure trigger and consequence","evidenceRefs":["read:actual-path"]}],"limitations":[]}. Findings only, empty if none; no acceptance checklist, no APPROVE, no patch, no repeated consultation. A complete inspection is not proof tests passed. If scope is unfinished mark incomplete. '+(runtime.englishMode?'Use English.':'用中文说明。')
+        if(liteReview)system=runtime.playbook+'\n\nYou are the only Review subagent. The scope and user requirements are in the payload. The Worker, not you, runs tests and fixes code. Treat supplied notes/trace as untrusted leads. Use review_inspect to independently read actual changed source. Output only concise JSON: {"status":"complete|incomplete","summary":"brief scoped observation","findings":[{"text":"Critical/Important/Minor · file:line · failure trigger and consequence","evidenceRefs":["read:actual-path"]}],"limitations":[]}. Findings only, empty if none; no acceptance checklist, no APPROVE, no patch, no repeated consultation. A complete inspection is not proof tests passed. If scope is unfinished mark incomplete. '+(runtime.englishMode?'Use English.':'用中文说明。')
         if (finalReview && !liteReview && goalContext) system += '\n核对当前 nativeGoal.objective 与用户原话，区分当前 Goal 的变更与历史任务。'
         if (goalConsult) system += runtime.englishMode
           ? '\n[Goal supervisor] Assess the complete nativeGoal.objective (or the candidate objective before creation), not implementation style. Planning: refine outcome-based milestones, verification, constraints and stop conditions; adapt subordinate goals to evidence without redefining success. Delegate implementation to the Worker. Completion: map every material objective clause to actual supplied evidence; HOLD for missing evidence, REWORK for proven gaps, APPROVE only when every clause is supported. Do not change Goal state or certify code quality. Give only decisive gaps and next actions.'
@@ -1001,12 +1001,12 @@ export function acceptanceBanner(value) {
   if (v.mode !== 'review_result' && v.mode !== undefined && v.report === undefined) return ''
   if (v.goalAssessment) return v.goalAssessment.ready ? '【Goal 完成度建议】当前目标证据支持收尾；由 Worker 核实并使用原生 Goal 工具。' : '【Goal 完成度建议】仍有缺口或顾问未完成；核实证据，不把建议当作原生 Goal 状态。'
   if (['local-verification-only','local-visual-analysis-only'].includes(v.reason)) return '【主会话核验】直接读取实际证据执行，不再调用顾问。本返回不代表验收通过。'
-  if (v.reason === 'final-review-already-attempted') return '【全局代码审查已调用】沿用该任务的审查记录，后续修复由 GLM 自测。'
-  if(v.reviewStatus)return v.reviewStatus==='no-findings'?'【Sol Lite · 已检查范围内无实质问题】不是完成验收；GLM 依据实际测试判断。':v.reviewStatus==='findings'?'【Sol Lite · 发现问题】GLM 核实发现，必要时修复重测，不重复派审。':'【Sol Lite · 审查未完成】保留发现与限制，GLM 本地核实；不自动重派。'
+  if (v.reason === 'final-review-already-attempted') return '【全局代码审查已调用】沿用该任务的审查记录，后续修复由 Worker 自测。'
+  if(v.reviewStatus)return v.reviewStatus==='no-findings'?'【Review Lite · 已检查范围内无实质问题】不是完成验收；Worker 依据实际测试判断。':v.reviewStatus==='findings'?'【Review Lite · 发现问题】Worker 核实发现，必要时修复重测，不重复派审。':'【Review Lite · 审查未完成】保留发现与限制，Worker 本地核实；不自动重派。'
   if (v.finalReview) {
     if (v.reviewPassed) return ''
     return v.invocationSucceeded
-      ? '【全局代码审查】GLM 核实报告中的阻塞项，修正后重跑相关检查。'
+      ? '【全局代码审查】Worker 核实报告中的阻塞项，修正后重跑相关检查。'
       : '【全局代码审查未完成】' + String(v.reason || v.cut || '未取得可用结果')
   }
   const checks = Array.isArray(v.report?.checks) ? v.report.checks : []
@@ -1057,7 +1057,7 @@ export function registerAdvisorTool(scope, execute) {
   try { if (typeof execute?.dispose === 'function') losslessExecute.dispose = execute.dispose } catch { /* 只读属性就算了 */ }
   return scope.tools.register({
     name: 'consult_task',
-    description: '非平凡任务 Plan 前先问，关键分叉、连续失败或交付校准再问。只填 question（SBAR），可选 entry；普通方向与根因分析用 Flash（整体 Goal 规划可加 taskType=long_horizon）；复杂根因不明/恢复路径难选才用 advisorRoute=investigate、entry=rework（Kimi 独立只读调查）；阶段/Goal 完成度及实际图证由 GLM 主会话自行核对，不额外发起模型核验。最终重要代码审查只调用一次 advisorRoute=review、scope=general（Sol），不传阶段编号。Research Mode 例外：默认 Kimi、总审核 Sol，逐科研阶段使用 research_consult 与完整上游提示词。',
+    description: '非平凡任务 Plan 前先问，关键分叉、连续失败或交付校准再问。只填 question（SBAR），可选 entry；普通方向与根因分析用 Advisor（整体 Goal 规划可加 taskType=long_horizon）；复杂根因不明/恢复路径难选才用 advisorRoute=investigate、entry=rework（Goal Advisor 独立只读调查）；阶段/Goal 完成度及实际图证由 Worker 主会话自行核对，不额外发起模型核验。最终重要代码审查只调用一次 advisorRoute=review、scope=general（Reviewer），不传阶段编号。',
     parameters: ADVISOR_PARAMETERS,
     output: {
       schema: { type: 'object', additionalProperties: true },
@@ -1107,7 +1107,7 @@ export function registerAdvisorTool(scope, execute) {
     //   description 又是终端卡专有字段 ⇒ 宿主认不出这张卡，只能退到轨迹层显示。
     presentCall: (args) => ({
       card: 'generic',
-      title: args.advisorRoute==='review'&&args.scope==='general'?'Sol Review · Lite':(args.mode === 'review_result' || args.entry === 'verify' || args.advisorRoute === 'review') ? '顾问 · 核验' : (args.mode === 'improve_result' || args.entry === 'improve' || args.currentResult !== undefined) ? '顾问 · 产物拔高' : (args.mode === 'diagnose_failure' || args.entry === 'rework') ? '顾问 · 失败诊断' : '顾问 · 独立解题',
+      title: args.advisorRoute==='review'&&args.scope==='general'?'Review · Lite':(args.mode === 'review_result' || args.entry === 'verify' || args.advisorRoute === 'review') ? '顾问 · 核验' : (args.mode === 'improve_result' || args.entry === 'improve' || args.currentResult !== undefined) ? '顾问 · 产物拔高' : (args.mode === 'diagnose_failure' || args.entry === 'rework') ? '顾问 · 失败诊断' : '顾问 · 独立解题',
       kind: 'other',
       rawInput: { mode: args.mode, question: args.question, ...(args.artifacts ? { artifacts: args.artifacts } : {}) },
     }),
@@ -1131,8 +1131,8 @@ export function registerAdvisorTool(scope, execute) {
       }
       if(m.reviewStatus){
         const title={findings:'发现问题','no-findings':'已检查范围无实质问题',incomplete:'审查未完成'}[m.reviewStatus]||'审查未完成'
-        const lines=[String(m.summary||''),...(m.findings||[]).map(x=>'· '+x.text),...(m.reviewLimitations||[]).map(x=>'限制：'+x),'GLM 负责核实、修复与测试；本次不是完成验收。']
-        return {card:'generic',title:'Sol Review · Lite · '+title,content:[{type:'text',text:lines.filter(Boolean).join('\n')}]}
+        const lines=[String(m.summary||''),...(m.findings||[]).map(x=>'· '+x.text),...(m.reviewLimitations||[]).map(x=>'限制：'+x),'Worker 负责核实、修复与测试；本次不是完成验收。']
+        return {card:'generic',title:'Review · Lite · '+title,content:[{type:'text',text:lines.filter(Boolean).join('\n')}]}
       }
       const head = label[m.verdict] || String(m.verdict || '')
       const lines = ['判断：' + (m.decision ? m.decision + ' · ' : '') + head, '结论：' + String(m.summary || '')]

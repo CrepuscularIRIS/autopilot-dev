@@ -1,7 +1,7 @@
-# Autopilot Dev 0.9.1-autopilot.3 — validation
+# Autopilot Dev 0.9.1-autopilot.4 — validation
 
-- Source regression: 152 suites / 1,582 passing assertions, zero failed, exit 0 (`node po06/scripts/run-suites.mjs --json`).
-- Native DSH host tested the unpacked release archive without any domain library. Flash received the generic lens (no domainCards); the actual request snapshot retained the system prompt and generic lens; the proposal reached Worker. Sol and explicit Kimi investigation independently read source via review_inspect. No paid model inference was used.
-- Native DSH browser tests on the corresponding local implementation verified live Advisor display during a running turn, transition into closed Think without duplicate cards, and lazy expansion of actual system prompt, lens and attached knowledge card text. The portable package shares the same client code. Real model quality and production latency are not established by these fixtures.
-- Existing portable provider/model routing, per-project card binding, ten-hour Goal threshold, one final review and read-only inspection are preserved.
-- Release archive: 108 entries; includes generic lens, plugin client and runtime source. No personal workspace, real cards, research preset/integration, session recordings, request logs, credentials, or bundled shell binaries.
+- Full source regression: 152 suites / 1,586 passing assertions, exit 0 (`node po06/scripts/run-suites.mjs --json`, serial run). An earlier concurrent run with the separate local checkout failed only the browser-dependent verifier; serial rerun passed.
+- The host registration fixture uses arbitrary, non-LiteLLM provider/model aliases for advice, independent investigation and independent final review. The tests verify read-only inspection, final-review deduplication, shared-model role classification, optional provider reasoning effort, and actual model-name display.
+- Timeline tests verify actual tool-call identity anchoring, response-first preview, and separately collapsed Request. The earlier .3 release passed native DSH unpacked-host and browser fixtures; this update does not claim new paid model inference or a fresh live-browser acceptance run.
+- Role configuration is explicit; there is no hardcoded vendor fallback in the public runtime. Unconfigured roles follow the current session model; the narrow output-cutoff recovery adapter is opt-in by provider/model pair.
+- Release archive contains the plugin client, generic lens, and runtime source. No private domain library, research preset/integration, session recordings, request logs, credentials, or bundled shell binaries.

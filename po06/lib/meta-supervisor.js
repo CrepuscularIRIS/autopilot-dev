@@ -5,11 +5,11 @@ import { isRealUserInput, extractUserText } from './wire.js'
 import { createProposalStore, createLensRegistry } from './proposals.js'
 
 export const META_WORKFLOW = [
-  '【PTC 自动专业补全】Wish 负责原始意图；Flash 是异步专业提议机：对照领域范式召回，主动发现没被考虑的维度、具象例子、专业默认值及更优方向；Kimi 低频监督 native Goal 的整体架构、语义漂移与恢复路径。两者是建议，不是授权或验证通过。',
-  'Worker（GLM）先轻量摸底，复杂任务用原生 TODO 表达可验证的工作单元；开始/完成 TODO 时如实更新。不要为了触发顾问制造 TODO，不等待后台顾问；简单任务直接做。关键分叉尚未得到有用建议时可主动 consult_task，避免重复咨询同一问题。',
+  '【PTC 自动专业补全】Wish 负责原始意图；Advisor 是异步专业提议机：对照领域范式召回，主动发现没被考虑的维度、具象例子、专业默认值及更优方向；Goal Advisor 低频监督 native Goal 的整体架构、语义漂移与恢复路径。两者是建议，不是授权或验证通过。',
+  'Worker（Worker）先轻量摸底，复杂任务用原生 TODO 表达可验证的工作单元；开始/完成 TODO 时如实更新。不要为了触发顾问制造 TODO，不等待后台顾问；简单任务直接做。关键分叉尚未得到有用建议时可主动 consult_task，避免重复咨询同一问题。',
   '收到 [do]：核实后直接实施授权范围内低成本可逆小改动，或停止重复失败并采用更短正确路径；[mention] 仅在阶段/收尾汇报时用一两句话分享专业知识和查证线索，不需要展开实现；[propose] 只在通知和提议池中展示，未获用户采纳不得执行；[note] 是独立终审线索，不等于缺陷或通过。用户明确采纳方向后只针对该方向查证、比较方案，不自动扩大原 Goal 成功标准。',
   '专业补全服务于原始用户意图，不增加授权或改变验收标准。执行者核实建议，自主实现和测试。',
-  '完整代码任务交付前，在改动和测试就绪后调用一次 consult_task(advisorRoute="review", scope="general")（Sol Review Lite 独立只读子代理，自动加载审查方法论及监督疑点）；Sol 只报告证据支持的问题，不写代码、不做验收清单；同一任务不重复 Sol。GLM 核实问题、修复后本地重测。审查无发现不等于测试通过。纯讨论、小修、用户跳过不派。Goal 完成只由 Worker 对照原始及当前用户授权目标和真实证据，绝不创建顾问阶段台账。',
+  '完整代码任务交付前，在改动和测试就绪后调用一次 consult_task(advisorRoute="review", scope="general")（Review Lite 独立只读子代理，自动加载审查方法论及监督疑点）；Reviewer 只报告证据支持的问题，不写代码、不做验收清单；同一任务不重复 Reviewer。Worker 核实问题、修复后本地重测。审查无发现不等于测试通过。纯讨论、小修、用户跳过不派。Goal 完成只由 Worker 对照原始及当前用户授权目标和真实证据，绝不创建顾问阶段台账。',
 ].join('\n')
 
 const PROMPTS = {
@@ -55,7 +55,7 @@ function transition(old,next) {
   return next.filter(t=>['in_progress','completed'].includes(t.status)&&before.get(t.content)!==t.status)
 }
 function fresh() {
-  return {human:'',humanId:'',goal:null,goalStartedAt:null,originalGoal:'',originalUser:'',todos:[],recent:[],notes:[],lensCache:'',lens:null,todosComplete:false,finalReady:false,lastEndedTurn:null,steps:0,failures:0,protocolFailures:0,lastFailure:'',signal:'',dirty:false,stepFailure:'',sawPtc:false,role:{flash:{count:0,lastStep:-Infinity,lastTime:-Infinity},kimi:{count:0,lastStep:-Infinity,lastTime:-Infinity}},pending:{},running:{}}
+  return {human:'',humanId:'',goal:null,goalStartedAt:null,originalGoal:'',originalUser:'',todos:[],recent:[],notes:[],lensCache:'',lens:null,todosComplete:false,finalReady:false,lastEndedTurn:null,steps:0,failures:0,protocolFailures:0,lastFailure:'',signal:'',dirty:false,stepFailure:'',sawPtc:false,stepAnchor:null,role:{flash:{count:0,lastStep:-Infinity,lastTime:-Infinity},kimi:{count:0,lastStep:-Infinity,lastTime:-Infinity}},pending:{},running:{}}
 }
 function textContent(content) {return Array.isArray(content)?content.filter(x=>x?.type==='text').map(x=>String(x.text||'')).join('\n'):''}
 const PROTOCOL=/claim-evidence-metadata-invalid|advisor-invalid-json|invalid-stage-reference|invalid output: value is not lossless JSON/i
@@ -70,7 +70,7 @@ function resultSignal(e) {
   if((e.type==='tool/result'||['bash','posix','run_code','exec'].includes(d.name))&&/^Error:|^FAILED\s+|\bexit(?: code|_code|=)\s*[1-9]/im.test(text.slice(-2500)))return 'tool-failure'
   return ''
 }
-export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=()=>[],now=Date.now,flashEvery=10,flashMs=2*60_000,flashFirst=3,flashGap=2,store=createProposalStore(),lenses=createLensRegistry(),notify=()=>{},kimiStartMs=10*60*60_000,kimiMs=10*60*60_000,kimiMax=3,routeFor=(session,role)=>({provider:'litellm',model:role==='kimi'?'k3.1-pro':'deepseek-v4.1-flash',reasoningEffort:role==='kimi'?'high':'medium'})}={}) {
+export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=()=>[],now=Date.now,flashEvery=10,flashMs=2*60_000,flashFirst=3,flashGap=2,store=createProposalStore(),lenses=createLensRegistry(),notify=()=>{},kimiStartMs=10*60*60_000,kimiMs=10*60*60_000,kimiMax=3,routeFor=()=>null}={}) {
   const states=new Map()
   let disposed=false
   function expirePending(s){
@@ -158,7 +158,7 @@ export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=
     const finish=(status,extra={})=>{if(settled)return;settled=true;log({sessionId:sid,role,model,runId,status,ms:now()-started,...identity,...extra})}
     controller.signal.addEventListener('abort',()=>finish('cancelled',{reason:'context-changed-or-disposed'}),{once:true})
     // Prepare all inputs before acquiring the one-in-flight slot.
-    log({sessionId:sid,role,model,reason,status:'start',runId,time,request:{provider:route.provider,model,reasoningEffort:route.reasoningEffort||(role==='kimi'||model==='k3.1-pro'?'high':'medium'),system,payload,lensName:lens?.name||null},...(Number.isSafeInteger(step.turn)?{turn:step.turn,step:step.step}:{}),...identity,question:{todos:payload.todos.filter(t=>t.status==='in_progress').slice(0,3).map(t=>safe(t.content,300)),recent:payload.recent.slice(-3).map(x=>({...(x.tool?{tool:x.tool}:{}),...(x.description?{description:safe(x.description,180)}:{}),...(x.failure?{failure:x.failure}:{}),...(x.reported?{reported:x.reported}:{})})),...(expired.length?{recheck:expired.map(x=>safe(x.topic,100))}:{})},...(domainCards.length?{domainCards:domainCards.map(({id,path,sha256})=>({id,path,sha256}))}:{})})
+    log({sessionId:sid,role,model,reason,status:'start',runId,time,request:{provider:route.provider,model,reasoningEffort:route.reasoningEffort??null,system,payload,lensName:lens?.name||null},...(Number.isSafeInteger(step.turn)?{turn:step.turn,step:step.step,...(step.anchorCallId?{anchorCallId:step.anchorCallId}:{}),...(Number.isSafeInteger(step.anchorSeq)?{anchorSeq:step.anchorSeq}:{})}:{}),...identity,question:{todos:payload.todos.filter(t=>t.status==='in_progress').slice(0,3).map(t=>safe(t.content,300)),recent:payload.recent.slice(-3).map(x=>({...(x.tool?{tool:x.tool}:{}),...(x.description?{description:safe(x.description,180)}:{}),...(x.failure?{failure:x.failure}:{}),...(x.reported?{reported:x.reported}:{})})),...(expired.length?{recheck:expired.map(x=>safe(x.topic,100))}:{})},...(domainCards.length?{domainCards:domainCards.map(({id,path,sha256})=>({id,path,sha256}))}:{})})
     r.count++;r.lastStep=s.steps;r.lastTime=time;s.running[role]=controller
     // Never await this promise from the event or pre-step hook.
     void Promise.resolve().then(()=>infer({...route,role,system,payload,signal:controller.signal})).then(raw=>{
@@ -195,7 +195,7 @@ export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=
       .finally(()=>{if(s.running[role]===controller)delete s.running[role]})
   }
   function observe(session,e) {
-    if(disposed||!session?.id||!e||!['user/message','goal/change','todo/write','tool/ptc-dispatch','tool/result','step/end','turn/end','agent-preset/selected'].includes(e.type))return
+    if(disposed||!session?.id||!e||!['user/message','goal/change','todo/write','tool/call','tool/ptc-dispatch','tool/result','step/end','turn/end','agent-preset/selected'].includes(e.type))return
     const sid=String(session.id)
     if(!enabled(session)){if(states.has(sid)){cancel(states.get(sid));states.delete(sid)}return}
     let s=states.get(sid)
@@ -226,6 +226,7 @@ export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=
       if(changed.length){if(s.signal!=='goal-revision')s.signal='todo-transition';s.dirty=true;add(s,{todo:changed.slice(0,4)})}
       return
     }
+    if(e.type==='tool/call'){if(typeof d.callId==='string')s.stepAnchor={callId:d.callId,turn:d.turn,step:d.step};return}
     if(e.type==='tool/ptc-dispatch'||e.type==='tool/result'){
       const kind=resultSignal(e)
       const ptc=e.type==='tool/ptc-dispatch'
@@ -246,11 +247,12 @@ export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=
         }
         if(kind&&kind!=='advisor-protocol'&&!s.stepFailure)s.stepFailure=kind
       }
-      if(e.type==='tool/result'){s.dirty=true;s.lastEndedTurn=null}
+      if(e.type==='tool/result'){s.dirty=true;s.lastEndedTurn=null;if(!s.stepAnchor&&typeof d.message?.toolCallId==='string')s.stepAnchor={callId:d.message.toolCallId,turn:d.turn,step:d.step}}
       return
     }
     if(e.type!=='step/end'||!s.dirty)return
     s.dirty=false;s.steps++
+    const anchor={...d,anchorSeq:e.seq,...(s.stepAnchor?.turn===d.turn&&s.stepAnchor?.step===d.step&&s.stepAnchor?.callId?{anchorCallId:s.stepAnchor.callId}:{})};s.stepAnchor=null
     if(s.stepFailure){s.failures=s.lastFailure===s.stepFailure?s.failures+1:1;s.lastFailure=s.stepFailure}
     // Successful unrelated tools don't erase repeated protocol failures, but a successful consult does.
     else {s.failures=0;s.lastFailure=''}
@@ -262,7 +264,7 @@ export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=
     const periodic=(s.steps-f.lastStep>=flashEvery||time-f.lastTime>=flashMs)
     if(ready&&(!!boundary||repeated||f.count===0||periodic)&&(!repeated||s.steps-f.lastStep>=flashGap)){
       if(!s.running.flash&&!s.pending.flash) {
-        launch(session,s,'flash',repeated?(s.protocolFailures>=2?'advisor-protocol':s.lastFailure):boundary||'progress',time,d)
+        launch(session,s,'flash',repeated?(s.protocolFailures>=2?'advisor-protocol':s.lastFailure):boundary||'progress',time,anchor)
         s.signal='';s.failures=0;s.lastFailure='';if(s.protocolFailures>=2)s.protocolFailures=0
       }
     }
@@ -270,7 +272,7 @@ export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=
       const oldEnough=s.goalStartedAt!==null&&time-s.goalStartedAt>=kimiStartMs
       const first=k.count===0&&oldEnough&&(s.steps>=8||!!boundary||s.steps>0)
       const later=oldEnough&&k.count>0&&((boundary==='goal-revision'&&time-k.lastTime>=15*60_000)||(time-k.lastTime>=kimiMs&&(!!boundary||s.steps-k.lastStep>=200)))
-      if(first||later)launch(session,s,'kimi',first?'long-horizon-checkpoint':boundary||'long-horizon-reassessment',time,d)
+      if(first||later)launch(session,s,'kimi',first?'long-horizon-checkpoint':boundary||'long-horizon-reassessment',time,anchor)
     }
   }
   function markQueued(session,items){for(const x of items)if(x.id)store.status(String(session.id),x.id,'sent-to-worker')}
@@ -308,8 +310,8 @@ export function createMetaSupervisor({infer,enabled=()=>true,log=()=>{},restore=
   return {observe,take,markQueued,abandon,notes,store,lenses,dispose(){disposed=true;for(const s of states.values())cancel(s);states.clear()}}
 }
 
-export async function inferMeta(llm,{provider='litellm',model,role,reasoningEffort,system,payload,signal}) {
-  const timeout=AbortSignal.any([signal,AbortSignal.timeout(role==='kimi'||model==='k3.1-pro'?240_000:90_000)])
+export async function inferMeta(llm,{provider,model,role,reasoningEffort,system,payload,signal}) {
+  const timeout=AbortSignal.any([signal,AbortSignal.timeout(role==='kimi'?240_000:90_000)])
   let onAbort
   const interrupted=new Promise((_,reject)=>{
     onAbort=()=>reject(timeout.reason||new Error('supervisor-aborted'))
@@ -318,7 +320,7 @@ export async function inferMeta(llm,{provider='litellm',model,role,reasoningEffo
   })
   const consume=async()=>{
     timeout.throwIfAborted()
-    const stream=llm.stream({provider,model,reasoningEffort:reasoningEffort||(role==='kimi'||model==='k3.1-pro'?'high':'medium'),sessionId:'meta-supervisor-'+randomUUID(),system,messages:[{role:'user',content:[{type:'text',text:JSON.stringify(payload)}]}],signal:timeout})
+    const stream=llm.stream({provider,model,...(reasoningEffort?{reasoningEffort}:{}),sessionId:'meta-supervisor-'+randomUUID(),system,messages:[{role:'user',content:[{type:'text',text:JSON.stringify(payload)}]}],signal:timeout})
     let output=''
     for await(const chunk of stream){
       timeout.throwIfAborted()
@@ -351,7 +353,7 @@ export function createCollaborationLedger({now=Date.now,limit=80}={}){
     }
     if(r.model)row.model=r.model
     if(r.trigger==='meta-supervisor'){
-      if(r.status==='start'){row.reason=r.reason;if(r.requestRecorded===true)row.requestRecorded=true;if(r.lensName)row.lensName=r.lensName;if(r.question)row.question=r.question;if(Number.isSafeInteger(r.turn)){row.turn=r.turn;row.step=r.step};row.cards=(r.domainCards||[]).map(({id,path})=>({id,path}));return}
+      if(r.status==='start'){row.reason=r.reason;if(r.requestRecorded===true)row.requestRecorded=true;if(r.lensName)row.lensName=r.lensName;if(r.question)row.question=r.question;if(Number.isSafeInteger(r.turn)){row.turn=r.turn;row.step=r.step;if(r.anchorCallId)row.anchorCallId=r.anchorCallId;if(Number.isSafeInteger(r.anchorSeq))row.anchorSeq=r.anchorSeq};row.cards=(r.domainCards||[]).map(({id,path})=>({id,path}));return}
       if(['do','mention','note','propose','steer'].includes(r.status)){
         if(row.legacy){row.status='complete';row.ms=r.ms;row.items.push({action:r.status,text:r.text||''})}
         return
@@ -422,4 +424,16 @@ export function createBackgroundRequestStore({path,read,write}={}){
     return null
   }
   return {add,get}
+}
+
+// The native chat uses tool/call IDs as stable row keys. Recover only from
+// actual host step events; do not guess an anchor from wall-clock time.
+export function advisorStepAnchors(events){
+  const byStep=new Map()
+  for(const e of events||[]){const d=e.data||{};if(!Number.isSafeInteger(d.turn)||!Number.isSafeInteger(d.step))continue
+    const key=d.turn+':'+d.step,old=byStep.get(key)||{}
+    if(e.type==='tool/call'&&typeof d.callId==='string')byStep.set(key,{...old,anchorCallId:d.callId})
+    else if(e.type==='step/end'&&Number.isSafeInteger(e.seq))byStep.set(key,{...old,anchorSeq:e.seq})
+  }
+  return byStep
 }

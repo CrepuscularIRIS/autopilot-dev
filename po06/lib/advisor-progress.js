@@ -44,11 +44,11 @@ export function createAdvisorProgress({ home, now = Date.now, limit = ADVISOR_UI
     }
   }
   return {
-    start({ sessionId, callId, mode, question, timeoutMs, scope = 'general', focus = '' }) {
+    start({ sessionId, callId, mode, advisorRoute, question, timeoutMs, scope = 'general', focus = '' }) {
       trim(limit - 1)
       if (records.size >= limit) return null
       const runId = randomUUID()
-      const row = { runId, sessionId: String(sessionId), callId: String(callId || ''), mode, reviewScope: scope, focus: String(focus).slice(0,500),
+      const row = { runId, sessionId: String(sessionId), callId: String(callId || ''), mode, advisorRoute, reviewScope: scope, focus: String(focus).slice(0,500),
         timeoutMs: Number(timeoutMs) > 0 ? Math.round(Number(timeoutMs)) : null,
         question: String(question || '').slice(0, 4000), startedAt: now(), updatedAt: now(), stage: 'prepare',
         reasoning: '', draft: '', reasoningChars: 0, draftChars: 0, reasoningTruncated: false, draftTruncated: false,
@@ -143,7 +143,7 @@ export function createAdvisorProgress({ home, now = Date.now, limit = ADVISOR_UI
     },
     list(sessionId) {
       return [...records.values()].filter(r=>r.sessionId===String(sessionId)).map(r=>({
-        id:r.runId,kind:r.result?.finalReview||r.mode==='review_result'?'review':r.result?.model==='k3.1-pro'?'investigation':'consult',
+        id:r.runId,kind:r.result?.finalReview||r.advisorRoute==='review'||r.mode==='review_result'?'review':r.advisorRoute==='investigate'?'investigation':'consult',
         model:r.result?.model||r.model||null,status:terminal.has(r.stage)?(['local-verification-only','final-review-already-attempted','local-visual-analysis-only'].includes(r.reason)?'skipped':r.stage==='done'?'complete':r.stage):'running',
         startedAt:r.startedAt,ms:(r.finishedAt||now())-r.startedAt,tools:r.toolCalls,
         summary:r.result?.report?.summary||r.question,error:r.reason||null,

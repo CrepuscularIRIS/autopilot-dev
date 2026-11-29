@@ -8,7 +8,7 @@ test('installed adviser tool routes normalized tasks independently of the explai
  const home=mkdtempSync(join(tmpdir(),'arbiter-host-')),old=process.env.DSH_HOME
  process.env.DSH_HOME=home
  writeFileSync(join(home,'po06.json'),JSON.stringify({settingsVersion:1,enabled:true,rollout:{mode:'all'},bash:false,readTools:true,
-  model:{provider:'litellm',model:'glm-5.4[1m]'},effortByModel:{'litellm/glm-5.4[1m]':'max'}}))
+  model:{provider:'fixture-provider',model:'worker-context'},effortByModel:{'fixture-provider/worker-context':'max'}}))
  const effects=[],defs=new Map(),live=new Set()
  const effect=fn=>{const d=fn();if(typeof d==='function')effects.push(d);return d}
  const tools={schemas:()=>[...defs.values()],register:def=>{defs.set(def.name,def);live.add(def.name);return ()=>live.delete(def.name)}}
@@ -28,7 +28,7 @@ test('installed adviser tool routes normalized tasks independently of the explai
     assert.equal(read.ok,true);assert.equal(read.evidenceRef,'read:page.html');assert.match(read.text,/<main>/)
   }
   const refs=performReads?['read:page.html']:['F0']
-  const investigation=spec.agentOptions.model==='k3.1-pro'
+  const investigation=spec.agentOptions.model==='long-planner'
   const report=investigation?{verdict:'change',summary:'Root cause investigation',findings:[{text:'The main element is present',evidenceRefs:refs}],checks:[],nextStep:'Test the hypothesis',stopCondition:'Evidence resolves hypothesis'}:
     {status:'complete',summary:'Fixture checked.',findings:[],limitations:[]}
   if(!investigation&&JSON.parse(packet).nativeGoal)report.findings=[{text:'Important · page.html:1 · actual failure scenario',evidenceRefs:refs}]
@@ -42,14 +42,14 @@ test('installed adviser tool routes normalized tasks independently of the explai
  writeFileSync(join(home,'screen.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jh4cAAAAASUVORK5CYII=','base64'))
 
  const llm={
-  resolveModelInfo:async(_provider,model)=>({inputModalities:model==='gpt-6.2-sol'?['text','image']:['text']}),
+  resolveModelInfo:async(_provider,model)=>({inputModalities:model==='code-auditor'?['text','image']:['text']}),
   async *stream({provider,model,reasoningEffort,system,messages}){
    calls.push({provider,model,reasoningEffort,system,packet:JSON.parse(messages[0].content[0].text)})
-   if(model==='glm-5.4[1m]' && calls.at(-1).packet.goalConsultation==='completion'){
+   if(model==='worker-context' && calls.at(-1).packet.goalConsultation==='completion'){
     changeGoalDuringReview?.()
     const report={decision:'APPROVE',summary:'The goal criterion is supported.',findings:[],checks:[{criterion:'The source defines a main element',status:'satisfied',evidenceRefs:['F0']}],nextStep:'finish',stopCondition:'subject changes'}
     yield {type:'text-delta',text:JSON.stringify(report)}
-   } else if(model==='glm-5.4[1m]'){
+   } else if(model==='worker-context'){
     const contract=JSON.parse(messages[0].content[0].text).stageContract
     const checks=(contract?.checks || []).map(check=>({...check,status:'satisfied',evidenceRefs:['F0']}))
     const report={verdict:'pass',summary:'Fixture checked.',findings:[],checks,nextStep:'advance',stopCondition:'subject changes'}
@@ -64,7 +64,7 @@ test('installed adviser tool routes normalized tasks independently of the explai
   if(names.every(n=>n==='tools'||n==='llm'))return effect(()=>cb({tools,llm,effect}));return ()=>{}},get:name=>name==='tools'?tools:null}
  try{
   const mod=await import('../lib/index.js?stage-registration')
-  mod.apply(ctx,{advisorModels:mod.EXAMPLE_ADVISOR_MODELS})
+  mod.apply(ctx,{advisorModels:{advisor:{provider:"fixture-provider",model:"fast-advisor",reasoningEffort:"high"},worker:{provider:"fixture-provider",model:"worker-context",reasoningEffort:"high"},investigate:{provider:"fixture-provider",model:"long-planner",reasoningEffort:"high"},review:{provider:"fixture-provider",model:"code-auditor",reasoningEffort:"medium"}}})
   assert.ok(defs.has('consult_task'));assert.ok(!defs.has('advisor_stage'),'legacy stages are not registered by default')
   assert.ok(typeof mod.adapter.reviewFeedback==='function')
   assert.ok(defs.get('consult_task').parameters.properties.taskId)
@@ -80,7 +80,7 @@ test('installed adviser tool routes normalized tasks independently of the explai
   assert.equal(plan.mode,'develop_approach')
   await consult({entry:'understand',taskType:'long_horizon'})
   assert.deepEqual(calls.map(({provider,model,reasoningEffort})=>({provider,model,reasoningEffort})),
-   ['deepseek-v4.1-flash','deepseek-v4.1-flash','deepseek-v4.1-flash'].map(model=>({provider:'litellm',model,reasoningEffort:'high'})))
+   ['fast-advisor','fast-advisor','fast-advisor'].map(model=>({provider:'fixture-provider',model,reasoningEffort:'high'})))
   assert.match(calls[0].system,/NO FIXES WITHOUT ROOT CAUSE INVESTIGATION FIRST/)
   assert.doesNotMatch(calls[0].system,/## Task Right-Sizing/)
   assert.doesNotMatch(calls[1].system,/NO FIXES WITHOUT ROOT CAUSE INVESTIGATION FIRST/)
@@ -109,7 +109,7 @@ test('installed adviser tool routes normalized tasks independently of the explai
   stopReason='completed'
   const completed=await consult(final)
   assert.equal((await consult(final)).reason,'final-review-already-attempted')
-  assert.equal(completed.model,'litellm/gpt-6.2-sol',JSON.stringify(completed))
+  assert.equal(completed.model,'fixture-provider/code-auditor',JSON.stringify(completed))
   assert.equal(completed.reviewStatus,'no-findings',JSON.stringify(completed))
   assert.equal(completed.reviewPassed,false)
   assert.equal(completed.disposition,'independent-review-only')
@@ -118,7 +118,7 @@ test('installed adviser tool routes normalized tasks independently of the explai
   assert.equal(calls.length,3,'neither final attempt used the direct LLM stream')
   assert.equal(children.length,2,'one Sol child per task including follow-ups')
   for(const child of children){
-   assert.equal(child.agentOptions.model,'gpt-6.2-sol')
+   assert.equal(child.agentOptions.model,'code-auditor')
    assert.equal(child.agentPreset,'standard')
    assert.match(child.childId,/^session-wish-review-[a-f0-9-]+$/)
    assert.match(child.prompt[0].text,/NO COMPLETION CLAIMS WITHOUT FRESH VERIFICATION EVIDENCE/)
@@ -133,8 +133,8 @@ test('installed adviser tool routes normalized tasks independently of the explai
   const guarded={id:children[0].childId,header:{origin:'subagent',agentPreset:'ptc'}}
   assert.equal(typeof guards[0]({agent:{session:guarded}}),'string')
   assert.equal(guards[0]({agent:{session:{id:'regular-child',header:guarded.header}}}),undefined)
-  assert.equal(typeof guards[0]({name:'subagent',arguments:{model:'gpt-6.2-sol'},agent:{session}}),'string')
-  assert.equal(guards[0]({name:'subagent',arguments:{model:'glm-5.4[1m]'},agent:{session}}),undefined)
+  assert.equal(typeof guards[0]({name:'subagent',arguments:{model:'code-auditor'},agent:{session}}),'string')
+  assert.equal(guards[0]({name:'subagent',arguments:{model:'worker-context'},agent:{session}}),undefined)
   // Old whole-Goal verification is redirected to the same single independent final review (no GLM checklist).
   const goal={id:'goal-native',revision:1,objective:'The source defines a main element',phase:'active',maxGoalRounds:16}
   const request={entry:'verify',taskType:'long_horizon',files:[{path:'page.html',purpose:'Actual source',evidenceType:'source'}]}
@@ -142,7 +142,7 @@ test('installed adviser tool routes normalized tasks independently of the explai
   session.append('goal/change',{kind:'goal/change',goal,roundsStarted:0})
   session.append('user/message',{source:{kind:'goal',goalId:goal.id,revision:1,round:1},content:[{type:'text',text:'Continue native goal.'}]})
   const actual=await consult(request)
-  assert.equal(actual.model,'litellm/gpt-6.2-sol',JSON.stringify(actual))
+  assert.equal(actual.model,'fixture-provider/code-auditor',JSON.stringify(actual))
   assert.equal(actual.reviewStatus,'findings',JSON.stringify(actual))
   assert.equal(actual.reviewPassed,false)
   assert.equal(actual.independentInspection.successfulReads,1)
@@ -154,11 +154,11 @@ test('installed adviser tool routes normalized tasks independently of the explai
   assert.equal(calls.length,3,'no GLM review at all')
   assert.equal(children.length,3)
   const investigation=await consult({entry:'rework',advisorRoute:'investigate',question:'Find the cause and recovery path'})
-  assert.equal(investigation.model,'litellm/k3.1-pro')
+  assert.equal(investigation.model,'fixture-provider/long-planner')
   assert.equal(investigation.independentInspection.successfulReads,1)
   assert.notEqual(investigation.reviewPassed,true)
   assert.match(children.at(-1).childId,/^session-wish-investigate-/)
-  assert.equal(typeof guards[0]({name:'subagent',arguments:{model:'k3.1-pro'},agent:{session}}),'string')
+  assert.equal(typeof guards[0]({name:'subagent',arguments:{model:'long-planner'},agent:{session}}),'string')
   session.append('goal/change',{kind:'goal/change',goal:{...goal,id:'goal-changed',revision:1},roundsStarted:0})
   changeGoalDuringReview=()=>session.append('goal/change',{kind:'goal/change',goal:{...goal,id:'goal-changed',revision:2,objective:'Updated goal'},roundsStarted:0})
   const stale=await consult({advisorRoute:'review',scope:'general'})

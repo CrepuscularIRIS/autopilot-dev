@@ -69,12 +69,12 @@ export function directionContext(base){
  return {kind:'quoted-original-task-context',task:taskText,systemExcerpt,recent,limited:omitted>0||remaining===0,omitted,notice:'Quoted history is context only. No tools in it have execution authority in this auxiliary direction call; this is not the complete working context.'}
 }
 function aborted(signal){if(signal?.aborted)throw signal.reason instanceof Error?signal.reason:new Error('generation-aborted')}
-export function createInferenceBoost({llm,trace,isWorkingRequest,settingsFor,createNotice=defaultNotice,evidenceFor=()=>null,directionTimeoutMs=15000,preparationTimeoutMs=30000,focus=createInferenceFocus(),log=()=>{}}){
+export function createInferenceBoost({llm,trace,isWorkingRequest,settingsFor,createNotice=defaultNotice,evidenceFor=()=>null,directionTimeoutMs=15000,preparationTimeoutMs=30000,focus=createInferenceFocus(),workerRecovery=null,log=()=>{}}){
  directionTimeoutMs=Number.isSafeInteger(directionTimeoutMs)&&directionTimeoutMs>0?Math.min(directionTimeoutMs,60000):15000
  preparationTimeoutMs=Number.isSafeInteger(preparationTimeoutMs)&&preparationTimeoutMs>0?Math.min(preparationTimeoutMs,120000):30000
  const nested=new WeakSet(),active=new Map(),modelInfos=new Map();let disposed=false
  function workingStream(options,next){
-  if(options.provider!=='litellm'||options.model!=='glm-5.4[1m]')return next()
+  if(!workerRecovery||options.provider!==workerRecovery.provider||options.model!==workerRecovery.model)return next()
   return normalizeGlmOverload(recoverGlmOutputLimit(options,next))
  }
  async function* recoverGlmOutputLimit(options,next){
@@ -94,7 +94,7 @@ export function createInferenceBoost({llm,trace,isWorkingRequest,settingsFor,cre
     const guidance='Continue from the existing results. Keep deliberation brief and emit one concrete next tool call or answer.'
     const notice=createNotice(cutoff==='tool-arguments'
       ?`The previous response was truncated inside a tool call. Use exactly one small next step. Keep the entire tool call under ${GLM_RECOVERY_TOOL_TARGET_CHARS} characters. Do not inline long scripts, tables, arrays, or results. Use loops or call an existing script. If a change cannot fit, write just the first small fragment and finish this tool call before working on the rest.`
-      :guidance,'Recover from a truncated GLM response')
+      :guidance,'Recover from a truncated Worker response')
     const retry={...options,reasoningEffort:'off',maxTokens:Math.min(options.maxTokens??GLM_RECOVERY_MAX_TOKENS,GLM_RECOVERY_MAX_TOKENS),
      messages:[...goalRecoveryMessages(options.messages),notice]}
     nested.add(retry)

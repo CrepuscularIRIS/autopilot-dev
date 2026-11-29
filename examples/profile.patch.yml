@@ -25,3 +25,6 @@
         provider: litellm
         model: gpt-6.2-sol
         reasoningEffort: medium
+
+    # Optional: only enable the narrow recovery adapter for a model with this known behavior.
+    # workerRecovery: {provider: litellm, model: "glm-5.4[1m]"}
